@@ -208,6 +208,9 @@ fn top(ctx: &egui::Context, g: &mut Game) {
                         if ui.button("Meet someone").on_hover_text("Follow a villager for a while (N)").clicked() {
                             g.meet_someone();
                         }
+                        if ui.button("Wildlife").on_hover_text("How the animals are getting on (V)").clicked() {
+                            g.sel = if g.sel == Sel::Wildlife { Sel::None } else { Sel::Wildlife };
+                        }
                         if ui.button("Menu").clicked() {
                             g.mode = Mode::Menu;
                         }
@@ -259,6 +262,9 @@ fn card(ctx: &egui::Context, g: &mut Game) {
                 Sel::Village(v) => village(ui, g, v, &mut next),
                 Sel::House(b) => house(ui, g, b, &mut next),
                 Sel::Host(h) => host(ui, g, h, &mut next),
+                Sel::Animal(a) => animal(ui, g, a, &mut next),
+                Sel::Shoal(k) => shoal(ui, g, k),
+                Sel::Wildlife => wildlife(ui, g, &mut next),
                 Sel::None => {}
             }
             ui.add_space(4.0);
@@ -280,6 +286,14 @@ fn card(ctx: &egui::Context, g: &mut Game) {
                 g.follow = was && g.sim.p(p).dead.is_none();
             }
             Sel::Village(v) => g.look_at(g.sim.villages[v].c, 110.0),
+            Sel::Animal(a) => {
+                if let Some(a) = g.sim.wild.get(a) {
+                    g.goal.at = a.pos;
+                    g.goal.dist = g.goal.dist.min(if a.sp == Sp::Whale { 60.0 } else { 24.0 });
+                    g.follow = true;
+                }
+            }
+            Sel::Shoal(k) => g.look_at(g.sim.wild.shoals[k].pos, 28.0),
             _ => {}
         }
     }
@@ -311,6 +325,7 @@ fn person(ui: &mut egui::Ui, g: &mut Game, id: Pid, next: &mut Option<Sel>) {
         bar(ui, "Skill", p.skill * 100.0, Color32::from_rgb(106, 142, 104));
     }
     ui.add_space(4.0);
+    let mut pet = None;
     let mut kin = |ui: &mut egui::Ui, title: &str, l: Vec<Pid>| {
         if l.is_empty() {
             return;
@@ -327,6 +342,15 @@ fn person(ui: &mut egui::Ui, g: &mut Game, id: Pid, next: &mut Option<Sel>) {
             }
         });
     };
+    for a in s.wild.animals.iter().filter(|a| a.owner == Some(id)) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Looked up to by").color(DIM));
+            let t = s.animal_title(a);
+            if link(ui, t.replacen("A ", "a ", 1)) {
+                pet = Some(a.id);
+            }
+        });
+    }
     kin(ui, "Married to", p.spouse.into_iter().collect());
     let mut ps: Vec<Pid> = p.parents.into_iter().flatten().collect();
     ps.dedup();
@@ -335,6 +359,9 @@ fn person(ui: &mut egui::Ui, g: &mut Game, id: Pid, next: &mut Option<Sel>) {
     let mut b: Vec<_> = p.bonds.iter().filter(|b| b.1 > 18.0 && Some(b.0) != p.spouse && s.p(b.0).dead.is_none()).collect();
     b.sort_by(|a, b| b.1.total_cmp(&a.1));
     kin(ui, "Friends", b.iter().take(5).map(|b| b.0).collect());
+    if let Some(a) = pet {
+        *next = Some(Sel::Animal(a));
+    }
     if !p.log.is_empty() {
         ui.add_space(4.0);
         ui.separator();
@@ -440,6 +467,93 @@ fn house(ui: &mut egui::Ui, g: &mut Game, b: u32, next: &mut Option<Sel>) {
             }
             ui.label(RichText::new(format!("{}, {}{}", q.age(s.day) as u32, q.job.title(), if q.inside { ", at home" } else { "" })).small().color(DIM));
         });
+    }
+}
+
+fn animal(ui: &mut egui::Ui, g: &mut Game, id: u32, next: &mut Option<Sel>) {
+    let s = &g.sim;
+    let Some(a) = s.wild.get(id).copied() else { return };
+    ui.label(RichText::new(s.animal_title(&a)).heading().color(GOLD));
+    let age = a.age(s.day);
+    let years = age as u32;
+    ui.label(RichText::new(if age < 0.6 { "Born this year".into() } else if years == 0 { "Not yet a year old".into() } else { format!("{years} year{} old", if years == 1 { "" } else { "s" }) }).color(DIM));
+    ui.add_space(4.0);
+    ui.label(s.animal_doing(&a));
+    if let Some(o) = a.owner {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Belongs with").color(DIM));
+            if link(ui, s.p(o).full()) {
+                *next = Some(Sel::Person(o));
+            }
+        });
+    } else if !a.sp.tame() {
+        bar(ui, "Fed", a.food, Color32::from_rgb(164, 138, 74));
+        let kin: Vec<&Animal> = s.wild.animals.iter().filter(|b| b.herd == a.herd).collect();
+        if kin.len() > 1 {
+            let young = kin.iter().filter(|b| b.age(s.day) < 0.6).count();
+            let word = match a.sp { Sp::Wolf => "pack", Sp::Deer => "herd", Sp::Boar => "sounder", Sp::Seal => "colony", Sp::Dolphin => "pod", Sp::Crow | Sp::Gull | Sp::Duck => "flock", _ => "family" };
+            let sp = a.sp.spec();
+            ui.label(format!("One of a {word} of {}{}.", kin.len(), if young > 0 { format!(", {young} of them {}", if young == 1 { sp.young.to_string() } else { sp.young.to_string() + "s" }) } else { String::new() }));
+        }
+        let n = s.wild.count(a.sp);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{n} on the whole island.")).color(DIM));
+            if link(ui, "All wildlife") {
+                *next = Some(Sel::Wildlife);
+            }
+        });
+    }
+    ui.checkbox(&mut g.follow, "Follow with the camera");
+}
+
+fn shoal(ui: &mut egui::Ui, g: &mut Game, k: usize) {
+    let s = &g.sim.wild.shoals[k];
+    let n = match s.river { Some(_) => ["trout", "salmon"][k % 2], None => ["herring", "mackerel", "cod"][k % 3] };
+    ui.label(RichText::new(format!("A shoal of {n}")).heading().color(GOLD));
+    let f = s.n / s.room;
+    ui.label(if f < 0.3 { "Nearly fished out. It needs to be left alone for a while." } else if f < 0.65 { "Thinned out, but it will grow again." } else { "Thick with fish." });
+    bar(ui, "Fish", f * 100.0, Color32::from_rgb(96, 148, 164));
+    ui.checkbox(&mut g.follow, "Follow with the camera");
+}
+
+/// How every kind of animal is getting on, with a line for the last few years.
+fn wildlife(ui: &mut egui::Ui, g: &mut Game, next: &mut Option<Sel>) {
+    let w = &g.sim.wild;
+    ui.label(RichText::new("Wildlife").heading().color(GOLD));
+    ui.label(RichText::new("Choose a kind to go and see one.").small().color(DIM));
+    ui.add_space(4.0);
+    let row = |ui: &mut egui::Ui, name: &str, n: usize, k: usize| -> bool {
+        let mut hit = false;
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(100.0, 20.0), Sense::hover());
+            let mut u = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            hit = link(&mut u, name);
+            let (r, _) = ui.allocate_exact_size(vec2(60.0, 20.0), Sense::hover());
+            ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, n.to_string(), FontId::proportional(16.0), INK);
+            let (r, _) = ui.allocate_exact_size(vec2(190.0, 20.0), Sense::hover());
+            let l: Vec<f32> = w.past.iter().filter_map(|p| p.get(k)).map(|&v| v as f32).chain([n as f32]).collect();
+            let top = l.iter().fold(1.0f32, |a, &b| a.max(b));
+            if l.len() > 1 {
+                let q = l.iter().enumerate().map(|(i, v)| pos2(r.left() + 14.0 + i as f32 / (l.len() - 1) as f32 * (r.width() - 14.0), r.bottom() - 3.0 - v / top * (r.height() - 6.0))).collect();
+                ui.painter().add(egui::Shape::line(q, Stroke::new(1.5_f32, Color32::from_rgb(150, 204, 178))));
+            }
+        });
+        hit
+    };
+    let at = g.goal.at;
+    for sp in Sp::ALL.into_iter().filter(|s| !s.tame()) {
+        let mut name = sp.spec().many.to_string();
+        name[..1].make_ascii_uppercase();
+        if row(ui, &name, w.count(sp), sp as usize) {
+            let a = w.animals.iter().filter(|a| a.sp == sp && a.act != Act::Den).min_by(|a, b| (a.pos - at).length().total_cmp(&(b.pos - at).length()));
+            match a {
+                Some(a) => *next = Some(Sel::Animal(a.id)),
+                None => g.toast = Some((format!("The {} are asleep for the winter.", sp.spec().many), 4.0)),
+            }
+        }
+    }
+    if row(ui, "Fish", w.fish() as usize, 16) {
+        *next = w.shoal_near(at, 2000.0).map(Sel::Shoal);
     }
 }
 
@@ -589,6 +703,7 @@ fn chronicle(ctx: &egui::Context, g: &mut Game) {
                         What::Clash => Color32::from_rgb(232, 122, 92),
                         What::Feast => GOLD,
                         What::Work => INK,
+                        What::Wild => Color32::from_rgb(150, 204, 178),
                     };
                     let r = ui.add(egui::Label::new(RichText::new(&e.text).color(c)).wrap().sense(Sense::click()));
                     if r.on_hover_text(g.sim.date(e.day)).clicked() {
@@ -669,12 +784,12 @@ fn minimap(ctx: &egui::Context, g: &mut Game) {
 }
 
 const KEYS: &[(&str, &str)] = &[
-    ("Left click", "Get to know a person, house or village"),
+    ("Left click", "Get to know a person, animal, house or village"),
     ("Right click", "Send the chosen captain there"),
     ("Left drag, WASD", "Move over the land"),
     ("Right drag, Q, E", "Turn and tilt the view"),
     ("Wheel", "Closer and further away"),
-    ("N", "Meet someone"),
+    ("N, V", "Meet someone, see the wildlife"),
     ("F", "Follow whoever is chosen"),
     ("Tab", "Next captain"),
     ("H", "Back to your first village"),

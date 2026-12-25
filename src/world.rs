@@ -69,6 +69,7 @@ pub struct World {
 
 #[derive(Default)]
 pub struct Search {
+    pub brief: bool, // give up early: not worth a long way round
     g: Vec<f32>,
     came: Vec<u32>,
     stamp: Vec<u32>,
@@ -679,7 +680,7 @@ impl World {
                 continue;
             }
             n += 1;
-            if n > 150_000 {
+            if n > if s.brief { 5_000 } else { 150_000 } {
                 return None;
             }
             let (x, z) = ((i % NAV) as i32, (i / NAV) as i32);

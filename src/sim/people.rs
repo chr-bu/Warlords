@@ -94,7 +94,10 @@ impl Sim {
             p.pos = d;
             p.prev = d;
         }
-        if self.walk_to(id, to) {
+        self.search.brief = matches!(kind, Kind::Hunt | Kind::Watch | Kind::Feed | Kind::Angle);
+        let ok = self.walk_to(id, to);
+        self.search.brief = false;
+        if ok {
             self.pm(id).task = Task { kind, doing: false, t: dur, r };
         } else {
             self.pm(id).task = Task { kind: Kind::Idle, doing: true, t: 4.0, r: 0 };
@@ -194,6 +197,23 @@ impl Sim {
                 let t = self.world.trees[r as usize].p;
                 face(self, t);
             }
+            Kind::Hunt | Kind::Watch | Kind::Feed => {
+                if let Some(a) = self.wild.get(r) {
+                    let at = a.pos;
+                    face(self, at);
+                }
+                if k == Kind::Feed {
+                    self.feed(id, r);
+                }
+            }
+            Kind::Angle => {
+                // Face the water.
+                let me = self.p(id).pos;
+                let to = (0..16).map(|i| me + Vec2::from_angle(i as f32 * 0.3927) * 3.5).find(|&q| self.world.is_water(q) || self.world.h(q) < 0.0);
+                if let Some(q) = to {
+                    face(self, q);
+                }
+            }
             Kind::Talk => {
                 let me = self.p(id).pos;
                 let mut best: Option<(f32, Pid)> = None;
@@ -227,8 +247,16 @@ impl Sim {
                 // On the jetty: push off to a fishing ground.
                 let Some((shore, d)) = self.villages[v].jetty else { return };
                 let start = shore + d * 7.0;
-                for _ in 0..16 {
-                    let q = start + Vec2::from_angle(d.to_angle() + self.rng.range(-1.0, 1.0)) * self.rng.range(16.0, 55.0);
+                // Row to where the fish are; a skipper with a good nose finds the richest shoal.
+                let mut fish: Vec<(f32, Vec2)> = self.wild.shoals.iter().filter(|s| s.river.is_none() && s.n > 6.0).map(|s| ((s.pos - start).length() - s.n * 0.5, s.pos)).filter(|s| (s.1 - start).length() < 95.0).collect();
+                fish.sort_by(|a, b| a.0.total_cmp(&b.0));
+                fish.truncate(4);
+                for k in 0..20 {
+                    let q = if k < 8 && !fish.is_empty() {
+                        fish[self.rng.below(fish.len())].1 + Vec2::from_angle(self.rng.f() * 6.283) * self.rng.range(2.0, 7.0)
+                    } else {
+                        start + Vec2::from_angle(d.to_angle() + self.rng.range(-1.0, 1.0)) * self.rng.range(16.0, 55.0)
+                    };
                     if World::inside(q) && self.world.water_line(start, q) {
                         let p = self.pm(id);
                         p.afloat = true;
@@ -295,25 +323,82 @@ impl Sim {
                 }
             }
             Kind::Fish => {
-                if self.rng.chance(0.75) {
+                let me = self.p(id).pos;
+                if self.land_fish(me, 30.0) {
                     self.pm(id).carry = Item::FishBasket;
+                }
+            }
+            Kind::Angle => {
+                let me = self.p(id).pos;
+                if self.land_fish(me, 14.0) {
+                    self.pm(id).carry = Item::FishBasket;
+                    self.first_sight(id, "Caught a fish all by myself.");
                 }
             }
             Kind::Boat if r == 1 => {
                 let Some((shore, d)) = self.villages[v].jetty else { return };
+                let me = self.p(id).pos;
+                let full = self.land_fish(me, 24.0);
+                let mut near = None;
+                self.wild.near(me, 26.0, |a, _| if matches!(a.sp, Sp::Dolphin | Sp::Whale | Sp::Seal) { near = Some(a.sp) });
+                match near {
+                    Some(Sp::Whale) => self.first_sight(id, "Saw a whale come up beside the boat."),
+                    Some(Sp::Dolphin) => self.first_sight(id, "Had dolphins playing round the boat."),
+                    Some(_) => self.first_sight(id, "Shared the catch with a seal, unwillingly."),
+                    None => {}
+                }
                 let p = self.pm(id);
-                p.carry = Item::FishBasket;
+                p.carry = if full { Item::FishBasket } else { Item::None };
                 p.path = vec![shore + d * 7.0];
                 p.task = Task { kind: Kind::Boat, doing: false, t: 1.0, r: 2 };
                 return;
             }
             Kind::Hunt => {
                 let me = self.p(id).pos;
-                if let Some(i) = (0..self.deer.len()).find(|&i| (self.deer[i].pos - me).length() < 22.0) {
-                    if self.rng.chance(0.55) && self.deer.len() > 30 {
-                        self.deer.swap_remove(i);
-                        self.pm(id).carry = Item::Game;
+                if let Some(q) = self.wild.get(r).copied() {
+                    let d = (q.pos - me).length();
+                    if d < 24.0 {
+                        if let Some((c, at)) = self.shoot(id, r) {
+                            return self.go(id, Kind::Fetch, at, 2.5, c);
+                        }
+                    } else if d < 90.0 && q.y < 1.0 && self.rng.chance(0.8) && self.world.connected(me, q.pos) {
+                        // It moved on: follow the trail.
+                        let to = q.pos + (me - q.pos).normalize_or(Vec2::X) * 14.0;
+                        return self.go(id, Kind::Hunt, to, 2.0, r);
                     }
+                }
+            }
+            Kind::Fetch => {
+                if let Some(i) = self.wild.carcasses.iter().position(|c| c.id == r) {
+                    let c = self.wild.carcasses.swap_remove(i);
+                    self.pm(id).carry = match c.sp {
+                        Sp::Deer => Item::Game,
+                        Sp::Boar => Item::Boar,
+                        Sp::Wolf => Item::Pelt,
+                        _ => Item::SmallGame,
+                    };
+                }
+            }
+            Kind::Feed => {
+                let p = self.pm(id);
+                p.mood = (p.mood + 2.0).min(100.0);
+            }
+            Kind::Watch => {
+                let what = self.wild.get(r).map(|a| (a.sp, a.age(day) < 0.6));
+                let p = self.pm(id);
+                p.mood = (p.mood + 1.5).min(100.0);
+                if let Some((sp, young)) = what {
+                    self.first_sight(id, match (sp, young) {
+                        (Sp::Deer, true) => "Watched a fawn with its mother.",
+                        (Sp::Deer, _) => "Sat still and watched the deer.",
+                        (Sp::Seal, true) => "Saw seal pups on the shore.",
+                        (Sp::Seal, _) => "Watched the seals basking.",
+                        (Sp::Heron, _) => "Watched a heron fish.",
+                        (Sp::Duck, true) => "Counted the ducklings.",
+                        (Sp::Hare, _) => "Saw hares boxing in the grass.",
+                        (Sp::Dolphin, _) => "Saw dolphins from the shore.",
+                        _ => return self.decide(id),
+                    });
                 }
             }
             Kind::Herd => {
@@ -326,7 +411,10 @@ impl Sim {
                 match it {
                     Item::Sheaf => vil.food += 5.5 * gain,
                     Item::FishBasket => vil.food += 4.0 * gain,
-                    Item::Game => vil.food += 11.0,
+                    Item::Game => vil.food += 13.0,
+                    Item::Boar => vil.food += 15.0,
+                    Item::SmallGame => vil.food += 5.0,
+                    Item::Pelt => vil.wares += 5.0,
                     Item::Log => vil.wood += 4.0 * gain,
                     _ => {}
                 }
@@ -533,6 +621,17 @@ impl Sim {
                 }
             }
         }
+        // Animals are more interesting than most things.
+        if age > 5.0 && self.rng.chance(0.2) {
+            if h < 17.0 && age > 8.0 && self.rng.chance(0.5) {
+                if let Some(to) = self.bank(c, 60.0) {
+                    return self.go(id, Kind::Angle, to, 22.0, 0);
+                }
+            }
+            if self.go_and_see(id, c, 48.0) {
+                return;
+            }
+        }
         // Tag: run to where another child is.
         let mut other = None;
         let me = self.p(id).pos;
@@ -619,22 +718,18 @@ impl Sim {
                 let to = self.around(c, 2.0, if season == Season::Winter { 7.0 } else { 26.0 });
                 self.go(id, Kind::Herd, to, 30.0, 0)
             }
-            Job::Hunter => {
-                let deer = (0..self.deer.len())
-                    .map(|i| (self.deer[i].pos, (self.deer[i].pos - c).length()))
-                    .filter(|d| d.1 < 170.0)
-                    .min_by(|a, b| a.1.total_cmp(&b.1));
-                match deer {
-                    Some((p, _)) if self.world.connected(c, p) => {
-                        let to = p + (me - p).normalize_or(Vec2::X) * 12.0;
-                        self.go(id, Kind::Hunt, to, 6.0, 0)
-                    }
-                    _ => {
-                        let to = self.around(c, 40.0, 90.0);
-                        self.go(id, Kind::Stroll, to, 8.0, 0)
-                    }
+            Job::Hunter => match self.quarry(id, c) {
+                Some((a, p)) => {
+                    let to = p + (me - p).normalize_or(Vec2::X) * 14.0;
+                    let to = if self.world.walkable(to) { to } else { p };
+                    self.go(id, Kind::Hunt, to, 2.5, a)
                 }
-            }
+                None => {
+                    // Nothing to spare: walk the woods, set snares and leave the herds alone.
+                    let to = self.around(c, 40.0, 90.0);
+                    self.go(id, Kind::Stroll, to, 8.0, 0)
+                }
+            },
             Job::Smith => {
                 let to = door(self, BKind::Smithy);
                 let to = self.around(to, 0.2, 1.8);
@@ -696,6 +791,11 @@ impl Sim {
         let c = self.villages[v].c;
         let p = self.p(id);
         let elder = p.job == Job::Elder;
+        let watcher = p.is(Trait::Curious) || p.is(Trait::Dreamy) || p.is(Trait::Kind);
+        if self.wet < 0.5 && h < 19.5 && self.rng.chance(if watcher { 0.22 } else { 0.07 }) && self.go_and_see(id, c, if elder { 40.0 } else { 75.0 }) {
+            return;
+        }
+        let p = self.p(id);
         let mut w = [4.0, 1.2, 1.6, 1.2, 1.2]; // talk, stroll, sit, home, visit
         if p.is(Trait::Talkative) || p.is(Trait::Cheerful) { w[0] *= 2.0 }
         if p.is(Trait::Quiet) || p.is(Trait::Timid) { w[0] *= 0.4 }
@@ -742,6 +842,42 @@ impl Sim {
         }
     }
 
+    /// Walk over to an animal near the village, to feed it or just to look.
+    fn go_and_see(&mut self, id: Pid, c: Vec2, r: f32) -> bool {
+        let Some((a, at, sp)) = self.sight(c, r) else { return false };
+        let me = self.p(id).pos;
+        let feed = matches!(sp, Sp::Duck | Sp::Hen);
+        let gap = match sp { Sp::Hen => 1.5, Sp::Duck => 3.0, Sp::Dolphin => 6.0, _ => 7.5 };
+        let to = (0..10).map(|k| at + Vec2::from_angle((me - at).to_angle() + k as f32 * 0.63) * (gap + k as f32 * 0.35)).find(|&p| self.world.walkable(p) && self.world.connected(c, p));
+        let Some(to) = to else { return false };
+        self.go(id, if feed { Kind::Feed } else { Kind::Watch }, to, 13.0, a);
+        true
+    }
+    /// A place at the water's edge, sea or river.
+    fn bank(&mut self, c: Vec2, r: f32) -> Option<Vec2> {
+        for _ in 0..24 {
+            let p = c + Vec2::from_angle(self.rng.f() * 6.283) * self.rng.range(12.0, r);
+            if self.world.walkable(p) && self.world.connected(c, p) && (0..8).any(|i| self.world.is_water(p + Vec2::from_angle(i as f32 * 0.785) * 3.0)) {
+                return Some(p);
+            }
+        }
+        None
+    }
+    /// Try for a basket of fish. The thinner the shoal, the poorer the luck.
+    fn land_fish(&mut self, at: Vec2, reach: f32) -> bool {
+        match self.wild.shoal_near(at, reach) {
+            Some(i) => {
+                let s = &mut self.wild.shoals[i];
+                let ok = self.rng.chance(0.4 + 0.58 * (s.n / s.room).min(1.0));
+                if ok {
+                    s.n -= 1.6;
+                }
+                ok
+            }
+            None => self.rng.chance(0.4), // crabs and mussels
+        }
+    }
+
     // ----------------------------------------------------------------- words
     pub fn doing(&self, id: Pid) -> String {
         let p = self.p(id);
@@ -776,6 +912,9 @@ impl Sim {
                 Item::Log => "Hauling timber back to the village.".into(),
                 Item::FishBasket => "Carrying home the catch.".into(),
                 Item::Game => "Bringing home a deer.".into(),
+                Item::Boar => "Bringing home a wild boar.".into(),
+                Item::SmallGame => "Bringing home something for the pot.".into(),
+                Item::Pelt => "Bringing home a wolfskin.".into(),
                 _ => "Carrying a sheaf to the barn.".into(),
             },
             (Kind::Chop, true) => "Off to the woods with an axe.".into(),
@@ -789,7 +928,22 @@ impl Sim {
                 _ => "Walking down to the boats.".into(),
             },
             (Kind::Herd, _) => "Minding the flock.".into(),
-            (Kind::Hunt, _) => "Stalking deer.".into(),
+            (Kind::Hunt, _) => match self.wild.get(r) {
+                Some(a) if going => format!("Stalking {}.", a.sp.spec().many),
+                Some(a) => format!("Taking aim at a {}.", a.sp.spec().name),
+                None => "Reading tracks.".into(),
+            },
+            (Kind::Fetch, _) => "Fetching the kill.".into(),
+            (Kind::Angle, true) => "Off to the water with a fishing rod.".into(),
+            (Kind::Angle, _) => "Fishing with a rod and a worm.".into(),
+            (Kind::Feed, going) => {
+                let a = self.wild.get(r).map_or("birds", |a| a.sp.spec().many);
+                if going { format!("Going to feed the {a}.") } else { format!("Feeding the {a}.") }
+            }
+            (Kind::Watch, going) => {
+                let a = self.wild.get(r).map_or("wildlife", |a| a.sp.spec().many);
+                if going { format!("Going to look at the {a}.") } else { format!("Watching the {a}.") }
+            }
             (Kind::Smith, _) => "Working at the anvil.".into(),
             (Kind::Mill, _) => "Grinding flour.".into(),
             (Kind::Build, _) => "Raising a new house.".into(),
@@ -863,6 +1017,22 @@ impl Sim {
         }.into());
         if self.wet > 0.5 && self.season() != Season::Winter {
             t.push("Rain again. Good for the barley.".into());
+        }
+        if let Some(a) = self.wild.animals.iter().find(|a| a.owner == Some(id)) {
+            t.push(match a.sp {
+                Sp::Dog => "That dog is worth two men with sticks.".into(),
+                s => format!("My {} follows me everywhere.", s.spec().young),
+            });
+        }
+        match p.job {
+            Job::Fisher => {
+                let (n, room) = self.wild.shoals.iter().filter(|s| s.river.is_none() && (s.pos - v.c).length() < 160.0).fold((0.0, 0.1), |a, s| (a.0 + s.n, a.1 + s.room));
+                t.push(if n / room < 0.4 { "The shoals are thin this year. We should let them be." } else { "Follow the gulls and you will find the fish." }.into());
+            }
+            Job::Hunter => t.push(if self.wild.count(Sp::Deer) <= 115 { "Too few deer. We leave them alone until they are more." } else { "Upwind and slowly. That is all there is to it." }.into()),
+            Job::Shepherd => t.push("I heard something howl last night. I'll stay near the flock.".into()),
+            Job::Farmer if matches!(self.season(), Season::Spring | Season::Autumn) => t.push("Those crows eat more than my children do.".into()),
+            _ => {}
         }
         if v.hearts[v.realm as usize] < 30.0 && v.realm > 0 {
             t.push("Our lord asks too much of us.".into());

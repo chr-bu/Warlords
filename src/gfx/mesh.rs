@@ -29,11 +29,15 @@ const Q_BR: u8 = 13;
 const Q_HEAD: u8 = 14;
 const WING_L: u8 = 15;
 const WING_R: u8 = 16;
+const B_LEG: u8 = 17; // birds: tucked away in the air and on the water
+const B_HEAD: u8 = 18;
+const SWIM: u8 = 19; // bends with the stroke; these models are one long
 // Materials: where the colour comes from.
 const OWN: u8 = 0;
 const C1: u8 = 1;
 const C2: u8 = 2;
 const SKIN: u8 = 3;
+const C3: u8 = 3; // the same slot, for animals
 const HAIR: u8 = 4;
 const FOLIAGE: u8 = 5;
 const GLOW: u8 = 6;
@@ -56,7 +60,8 @@ models!(
     Sheaf, LogLoad, Basket, Sack, Cart, Boat, Horse, Sheep, Deer, Bird, Pine, Oak, Birch, PineFar, OakFar, BirchFar,
     Stump, Cottage, Longhouse, Tall, Hall, Smithy, Barn, Mill, Sails, Well, Jetty, Stall, Scaffold, Bridge, Bonfire,
     Grave, Fence, Tent, Bench, Crop, Stook, Rock, Pole,
-    OakTiny, BirchTiny, Bush
+    OakTiny, BirchTiny, Bush,
+    Hind, Boar, Fox, Wolf, Bear, Hare, Hen, Duck, Heron, Eagle, Gull, Fish, Seal, Dolphin, Whale, Arrow
 );
 
 #[derive(Default)]
@@ -264,6 +269,73 @@ impl B {
 }
 
 const NAT: C = [236, 236, 236];
+const SNOUT: C = [44, 36, 34];
+
+impl B {
+    /// A thin sheet seen from both sides.
+    fn fin(&mut self, p: &[Vec3], c: C) {
+        self.poly(p, c);
+        let q: Vec<Vec3> = p.iter().rev().copied().collect();
+        self.poly(&q, c);
+    }
+    /// Coat over the head that `quadruped` made, leaving the muzzle dark.
+    fn face(&mut self, y: f32, z: f32, neck: Vec3, head: f32) {
+        let hp = vec3(0.0, y + head * 0.08, z * 0.8 + head * 0.55) + neck;
+        self.on(Q_HEAD, C1).blob(hp, vec3(head * 0.86, head * 0.88, head * 1.3), 0.0, 1, 1, NAT, WHITE);
+        for s in [-1.0f32, 1.0] {
+            self.on(Q_HEAD, OWN).blob(hp + vec3(s * head * 0.62, head * 0.3, head * 0.72), Vec3::splat(head * 0.13), 0.0, 0, 0, [18, 14, 12], [18, 14, 12]);
+        }
+    }
+    fn tail(&mut self, a: Vec3, z: Vec3, r: f32, tip: C) {
+        self.on(BODY, C1).tube(a, a.lerp(z, 0.5), r * 0.6, r, 6, shade(NAT, 0.85), NAT);
+        self.tube(a.lerp(z, 0.5), z, r, r * 0.3, 6, NAT, NAT);
+        self.on(BODY, OWN).blob(z, Vec3::splat(r * 0.55), 0.0, 0, 0, tip, tip);
+    }
+    /// A bird with its body at the origin, so that the wings turn about the shoulders.
+    fn bird(&mut self, body: Vec3, neck: Vec3, head: f32, bill: (f32, C), span: f32, chord: f32, leg: (f32, f32, C)) {
+        self.on(BODY, C1).blob(Vec3::ZERO, body, 0.0, 1, 0, shade(NAT, 0.8), WHITE);
+        self.fin(&[vec3(-body.x * 0.45, 0.0, -body.z * 0.8), vec3(body.x * 0.45, 0.0, -body.z * 0.8), vec3(body.x * 0.8, 0.0, -body.z * 1.6), vec3(-body.x * 0.8, 0.0, -body.z * 1.6)], shade(NAT, 0.9));
+        let root = vec3(0.0, body.y * 0.3, body.z * 0.72);
+        self.on(B_HEAD, C1).tube(root, root + neck, head * 0.95, head * 0.7, 6, NAT, WHITE);
+        self.on(B_HEAD, C2).blob(root + neck, vec3(head, head * 0.95, head * 1.2), 0.0, 1, 0, shade(NAT, 0.85), WHITE);
+        self.on(B_HEAD, OWN).tube(root + neck + vec3(0.0, -head * 0.1, head * 0.9), root + neck + vec3(0.0, -head * 0.3, head * 0.9 + bill.0), head * 0.36, head * 0.08, 5, bill.1, shade(bill.1, 0.8));
+        for (p, s) in [(WING_L, 1.0f32), (WING_R, -1.0)] {
+            let x0 = body.x * 0.4;
+            let y = body.y * 0.35;
+            let (a, b) = (span * 0.55, span);
+            self.on(p, C1).fin(&[vec3(s * x0, y, chord * 0.55), vec3(s * a, y, chord * 0.62), vec3(s * a, y, -chord * 0.42), vec3(s * x0, y, -chord * 0.5)], NAT);
+            self.on(p, C3).fin(&[vec3(s * a, y, chord * 0.62), vec3(s * b, y, chord * 0.12), vec3(s * b * 0.97, y, -chord * 0.26), vec3(s * a, y, -chord * 0.42)], NAT);
+        }
+        for s in [-1.0f32, 1.0] {
+            let x = s * body.x * 0.4;
+            self.on(B_LEG, OWN).tube(vec3(x, -body.y * 0.6, 0.0), vec3(x, -leg.0, 0.0), leg.1, leg.1, 4, leg.2, leg.2);
+            self.bx(vec3(x, -leg.0, leg.1 * 2.5), vec3(leg.1 * 2.0, leg.1 * 0.5, leg.1 * 3.5), leg.2);
+        }
+    }
+    /// Head to tail along z, one long.
+    fn swimmer(&mut self, wide: f32, high: f32, belly: C) {
+        let ring = [(0.5f32, 0.10f32), (0.42, 0.55), (0.28, 0.92), (0.1, 1.0), (-0.1, 0.86), (-0.3, 0.5), (-0.44, 0.2)];
+        // Back and belly are separate sheets, so that the colours meet in a clean line.
+        for (low, mat, c) in [(false, C1, NAT), (true, OWN, belly)] {
+            self.on(SWIM, mat);
+            let base = self.v.len() as u32;
+            let n = 6;
+            for (z, r) in ring {
+                for k in 0..=n {
+                    let a = k as f32 / n as f32 * 3.1416 + if low { 3.1416 } else { 0.0 };
+                    self.vert(vec3(a.cos() * wide * r, a.sin() * high * r, z), vec3(a.cos() / wide, a.sin() / high, z * 6.0), c);
+                }
+            }
+            let w = n + 1;
+            for j in 0..ring.len() as u32 - 1 {
+                for k in 0..n {
+                    let q = base + j * w + k;
+                    self.i.extend([q, q + w, q + 1, q + 1, q + w, q + w + 1]);
+                }
+            }
+        }
+    }
+}
 
 fn person(b: &mut B, woman: bool) {
     let shoe = [70, 48, 34];
@@ -556,11 +628,99 @@ pub fn build(m: M) -> B {
         }
         M::Sheep => b.quadruped(vec3(0.21, 0.21, 0.32), 0.42, 0.035, C1, WHITE, 0.12, 0.085, vec3(0.0, 0.1, 0.12), [58, 50, 46]),
         M::Deer => {
-            b.quadruped(vec3(0.17, 0.2, 0.42), 0.72, 0.032, C1, WHITE, 0.0, 0.09, vec3(0.0, 0.36, 0.14), [120, 82, 52]);
+            b.quadruped(vec3(0.17, 0.2, 0.42), 0.72, 0.032, C1, WHITE, 0.0, 0.09, vec3(0.0, 0.36, 0.14), [92, 64, 44]);
+            b.face(0.72, 0.42, vec3(0.0, 0.36, 0.14), 0.09);
             for s in [-1.0f32, 1.0] {
                 b.on(Q_HEAD, OWN).tube(vec3(s * 0.04, 1.16, 0.46), vec3(s * 0.2, 1.42, 0.38), 0.014, 0.01, 4, STRAW, WHITE);
                 b.tube(vec3(s * 0.14, 1.32, 0.41), vec3(s * 0.12, 1.45, 0.52), 0.011, 0.005, 4, STRAW, WHITE);
             }
+        }
+        M::Hind => {
+            b.quadruped(vec3(0.15, 0.18, 0.4), 0.72, 0.03, C1, WHITE, 0.0, 0.085, vec3(0.0, 0.36, 0.14), [92, 64, 44]);
+            b.face(0.72, 0.4, vec3(0.0, 0.36, 0.14), 0.085);
+            b.on(BODY, OWN).blob(vec3(0.0, 0.76, -0.36), vec3(0.08, 0.1, 0.06), 0.0, 0, 0, WHITE, WHITE);
+        }
+        M::Boar => {
+            b.quadruped(vec3(0.2, 0.25, 0.42), 0.58, 0.045, C1, WHITE, 0.08, 0.15, vec3(0.0, -0.04, 0.16), SNOUT);
+            b.face(0.58, 0.42, vec3(0.0, -0.04, 0.16), 0.15);
+            for s in [-1.0f32, 1.0] {
+                b.on(Q_HEAD, OWN).tube(vec3(s * 0.08, 0.47, 0.72), vec3(s * 0.12, 0.56, 0.76), 0.014, 0.004, 4, STRAW, WHITE);
+            }
+            b.on(BODY, OWN).bx(vec3(0.0, 0.82, 0.12), vec3(0.02, 0.05, 0.26), SNOUT);
+            b.tube(vec3(0.0, 0.62, -0.4), vec3(0.0, 0.44, -0.48), 0.014, 0.01, 4, SNOUT, SNOUT);
+        }
+        M::Fox => {
+            b.quadruped(vec3(0.13, 0.14, 0.38), 0.66, 0.035, C1, WHITE, 0.0, 0.12, vec3(0.0, 0.14, 0.14), SNOUT);
+            b.face(0.66, 0.38, vec3(0.0, 0.14, 0.14), 0.12);
+            b.tail(vec3(0.0, 0.68, -0.34), vec3(0.0, 0.46, -0.92), 0.1, WHITE);
+            b.on(BODY, OWN).blob(vec3(0.0, 0.58, 0.28), vec3(0.09, 0.1, 0.12), 0.0, 0, 0, WHITE, WHITE);
+        }
+        M::Wolf => {
+            b.quadruped(vec3(0.15, 0.18, 0.42), 0.7, 0.04, C1, WHITE, 0.05, 0.125, vec3(0.0, 0.14, 0.18), SNOUT);
+            b.face(0.7, 0.42, vec3(0.0, 0.14, 0.18), 0.125);
+            b.tail(vec3(0.0, 0.74, -0.38), vec3(0.0, 0.36, -0.72), 0.06, SNOUT);
+            b.on(BODY, C2).blob(vec3(0.0, 0.66, 0.24), vec3(0.16, 0.19, 0.2), 0.12, 1, 5, NAT, WHITE);
+        }
+        M::Bear => {
+            b.quadruped(vec3(0.34, 0.36, 0.62), 0.74, 0.1, C1, WHITE, 0.05, 0.21, vec3(0.0, 0.04, 0.2), [70, 48, 36]);
+            b.face(0.74, 0.62, vec3(0.0, 0.04, 0.2), 0.21);
+            b.on(BODY, C1).blob(vec3(0.0, 0.98, 0.32), vec3(0.24, 0.2, 0.26), 0.05, 1, 2, NAT, WHITE);
+        }
+        M::Hare => {
+            b.quadruped(vec3(0.17, 0.2, 0.34), 0.5, 0.045, C1, WHITE, 0.0, 0.13, vec3(0.0, 0.2, 0.06), [128, 100, 74]);
+            b.face(0.5, 0.34, vec3(0.0, 0.2, 0.06), 0.13);
+            for s in [-1.0f32, 1.0] {
+                b.on(Q_HEAD, C1).tube(vec3(s * 0.05, 0.8, 0.3), vec3(s * 0.09, 1.2, 0.18), 0.035, 0.015, 5, NAT, shade(NAT, 0.5));
+            }
+            b.on(BODY, OWN).blob(vec3(0.0, 0.56, -0.36), Vec3::splat(0.08), 0.0, 0, 0, WHITE, WHITE);
+        }
+        M::Hen => {
+            b.bird(vec3(0.11, 0.12, 0.16), vec3(0.0, 0.15, 0.05), 0.05, (0.05, STRAW), 0.22, 0.2, (0.2, 0.012, [206, 160, 70]));
+            b.on(B_HEAD, OWN).bx(vec3(0.0, 0.25, 0.17), vec3(0.01, 0.03, 0.04), [190, 40, 34]);
+            b.on(BODY, C3).fin(&[vec3(0.0, 0.0, -0.1), vec3(0.0, 0.06, -0.12), vec3(0.0, 0.24, -0.26), vec3(0.0, 0.1, -0.3)], NAT);
+        }
+        M::Duck => b.bird(vec3(0.11, 0.09, 0.2), vec3(0.0, 0.12, 0.05), 0.058, (0.09, [226, 170, 60]), 0.42, 0.17, (0.13, 0.014, [220, 130, 50])),
+        M::Heron => b.bird(vec3(0.1, 0.11, 0.26), vec3(0.0, 0.44, 0.1), 0.055, (0.24, [226, 180, 80]), 0.85, 0.32, (0.62, 0.013, [120, 104, 76])),
+        M::Eagle => b.bird(vec3(0.13, 0.11, 0.32), vec3(0.0, 0.07, 0.09), 0.085, (0.09, [232, 186, 60]), 1.1, 0.4, (0.24, 0.026, [220, 176, 60])),
+        M::Gull => b.bird(vec3(0.075, 0.075, 0.19), vec3(0.0, 0.07, 0.04), 0.05, (0.08, [222, 170, 60]), 0.56, 0.16, (0.15, 0.01, [180, 130, 70])),
+        M::Fish => {
+            b.swimmer(0.1, 0.13, [206, 212, 212]);
+            b.on(SWIM, C1).fin(&[vec3(0.0, 0.0, -0.4), vec3(0.13, 0.01, -0.56), vec3(0.0, 0.0, -0.5), vec3(-0.13, 0.01, -0.56)], NAT);
+            b.fin(&[vec3(0.0, 0.0, -0.4), vec3(0.0, 0.14, -0.56), vec3(0.0, 0.0, -0.5), vec3(0.0, -0.14, -0.56)], NAT);
+            b.fin(&[vec3(0.0, 0.1, 0.12), vec3(0.0, 0.2, 0.0), vec3(0.0, 0.08, -0.12)], shade(NAT, 0.8));
+            for s in [-1.0f32, 1.0] {
+                b.fin(&[vec3(s * 0.08, -0.02, 0.2), vec3(s * 0.19, -0.02, 0.08), vec3(s * 0.08, -0.02, 0.1)], shade(NAT, 0.8));
+            }
+        }
+        M::Seal => {
+            b.on(SWIM, C1).blob(vec3(0.0, 0.0, 0.05), vec3(0.17, 0.15, 0.36), 0.0, 2, 0, shade(NAT, 1.05), WHITE);
+            b.tube(vec3(0.0, 0.02, -0.15), vec3(0.0, -0.05, -0.46), 0.12, 0.035, 8, NAT, NAT);
+            b.blob(vec3(0.0, 0.1, 0.4), vec3(0.09, 0.09, 0.11), 0.0, 1, 0, NAT, WHITE);
+            b.on(SWIM, OWN).blob(vec3(0.0, 0.08, 0.5), vec3(0.045, 0.035, 0.03), 0.0, 0, 0, SNOUT, SNOUT);
+            for s in [-1.0f32, 1.0] {
+                b.blob(vec3(s * 0.05, 0.14, 0.47), Vec3::splat(0.014), 0.0, 0, 0, [16, 14, 14], [16, 14, 14]);
+                b.on(SWIM, C1).fin(&[vec3(s * 0.13, -0.05, 0.2), vec3(s * 0.32, -0.12, 0.06), vec3(s * 0.13, -0.08, 0.06)], shade(NAT, 0.8));
+                b.fin(&[vec3(0.0, -0.05, -0.42), vec3(s * 0.12, -0.06, -0.6), vec3(s * 0.02, -0.06, -0.56)], shade(NAT, 0.8));
+                b.on(SWIM, OWN);
+            }
+        }
+        M::Dolphin | M::Whale => {
+            let whale = m == M::Whale;
+            b.swimmer(if whale { 0.12 } else { 0.1 }, if whale { 0.11 } else { 0.105 }, if whale { [120, 126, 130] } else { [214, 218, 220] });
+            b.on(SWIM, C1);
+            for s in [-1.0f32, 1.0] {
+                b.fin(&[vec3(0.0, 0.0, -0.4), vec3(s * 0.15, 0.0, -0.54), vec3(s * 0.02, 0.0, -0.48)], NAT);
+                b.fin(&[vec3(s * 0.08, -0.05, 0.22), vec3(s * 0.24, -0.1, 0.06), vec3(s * 0.08, -0.06, 0.1)], shade(NAT, 0.85));
+            }
+            let (h, z) = if whale { (0.035, -0.2) } else { (0.12, -0.02) };
+            b.fin(&[vec3(0.0, 0.07, z + 0.1), vec3(0.0, 0.09 + h, z - 0.05), vec3(0.0, 0.06, z - 0.07)], shade(NAT, 0.85));
+            if !whale {
+                b.tube(vec3(0.0, -0.02, 0.46), vec3(0.0, -0.03, 0.57), 0.035, 0.018, 6, NAT, NAT);
+            }
+        }
+        M::Arrow => {
+            b.on(BODY, OWN).tube(vec3(0.0, 0.0, -0.36), vec3(0.0, 0.0, 0.36), 0.012, 0.01, 4, WOOD, IRON);
+            b.fin(&[vec3(0.0, -0.05, -0.36), vec3(0.0, 0.05, -0.36), vec3(0.0, 0.0, -0.18)], WHITE);
         }
         M::Bird => {
             b.on(BODY, C1).blob(Vec3::ZERO, vec3(0.055, 0.05, 0.17), 0.0, 0, 0, NAT, WHITE);

@@ -4,6 +4,7 @@ pub mod life;
 pub mod names;
 pub mod people;
 pub mod setup;
+pub mod wild;
 
 use crate::util::*;
 use crate::world::*;
@@ -61,10 +62,11 @@ impl Trait {
 pub enum Kind {
     Idle, Sleep, Eat, Rest, Sow, Tend, Harvest, Haul, Chop, Fish, Boat, Herd, Hunt, Smith, Mill, Build, Mend,
     Trade, TradeHome, Keep, Herbs, Talk, Stroll, Sit, Play, Tale, Visit, Feast, Mourn, March, Fight, Limp, Move,
+    Fetch, Watch, Feed, Angle, // new kinds go last, so that older saves still load
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum Item { None, Sheaf, Log, FishBasket, Sack, Game, Herbs, Cart }
+pub enum Item { None, Sheaf, Log, FishBasket, Sack, Game, Herbs, Cart, SmallGame, Boar, Pelt }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Task {
@@ -224,12 +226,12 @@ pub struct Beast {
     pub yaw: f32,
     pub goal: Vec2,
     pub t: f32,
-    pub owner: Pid, // shepherd, unused for deer
+    pub owner: Pid, // shepherd
     pub shade: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum What { Birth, Death, Love, Rule, Clash, Feast, Work }
+pub enum What { Birth, Death, Love, Rule, Clash, Feast, Work, Wild }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Event {
@@ -248,6 +250,7 @@ pub enum Sky { Clear, Cloudy, Rain, Mist, Snow }
 pub enum Rivals { None, Neighbourly, Contested }
 
 pub use hosts::{Deed, Host, Order, Posture};
+pub use wild::{Act, Animal, Sp, Wild};
 
 #[derive(Serialize, Deserialize)]
 pub struct Sim {
@@ -261,7 +264,7 @@ pub struct Sim {
     pub buildings: Vec<Building>,
     pub fields: Vec<Field>,
     pub sheep: Vec<Beast>,
-    pub deer: Vec<Beast>,
+    pub deer: Vec<Beast>, // only filled in saves from before there was wildlife
     pub hosts: Vec<Host>,
     pub events: VecDeque<Event>,
     pub sky: Sky,
@@ -271,6 +274,7 @@ pub struct Sim {
     pub rivals: Rivals,
     pub won: bool,
     pub dawn: u32,
+    pub wild: Wild, // the last thing saved: older saves end here
     #[serde(skip)]
     pub search: Search,
     #[serde(skip)]
@@ -363,6 +367,7 @@ impl Sim {
             self.tick_person(id);
         }
         self.tick_beasts();
+        self.tick_wild();
         self.tick_hosts();
         if self.day as u32 != before {
             self.new_day();
@@ -416,35 +421,23 @@ impl Sim {
             let mut s = s.clone();
             s.prev = s.pos;
             s.t -= DT;
+            if (self.ticks + i as u64) % 10 == 0 {
+                let mut wolf = None;
+                self.wild.near(s.pos, 10.0, |a, _| if a.sp == Sp::Wolf { wolf = Some(a.pos) });
+                if let Some(w) = wolf {
+                    s.goal = s.pos + (s.pos - w).normalize_or(Vec2::X) * 14.0;
+                    s.t = 1.9;
+                }
+            }
             if s.t <= 0.0 || (far > spread + 6.0 && s.t > 2.0 && self.rng.chance(0.05)) {
                 let a = self.rng.f() * 6.283;
                 s.goal = centre + Vec2::from_angle(a) * self.rng.f().sqrt() * spread;
                 s.t = self.rng.range(3.0, 14.0);
             }
-            let sp = if far > spread + 5.0 { 2.3 } else { 0.7 };
+            let bolting = (s.goal - s.pos).length() > 9.0 && s.t < 2.0;
+            let sp = if bolting { 4.4 } else if far > spread + 5.0 { 2.3 } else { 0.7 };
             step_beast(&self.world, &mut s, sp);
             self.sheep[i] = s;
-        }
-        for i in 0..self.deer.len() {
-            let mut d = self.deer[i].clone();
-            d.prev = d.pos;
-            d.t -= DT;
-            let mut scare = None;
-            if (self.ticks + i as u64) % 12 == 0 {
-                self.near(d.pos, 9.0, |p| scare = Some(p));
-            }
-            if let Some(p) = scare {
-                let away = (d.pos - self.p(p).pos).normalize_or(Vec2::X);
-                d.goal = d.pos + away * 32.0;
-                d.t = 6.0;
-            } else if d.t <= 0.0 {
-                let a = self.rng.f() * 6.283;
-                d.goal = d.pos + Vec2::from_angle(a) * self.rng.range(2.0, 14.0);
-                d.t = self.rng.range(4.0, 15.0);
-            }
-            let sp = if (d.goal - d.pos).length() > 15.0 { 5.5 } else { 0.9 };
-            step_beast(&self.world, &mut d, sp);
-            self.deer[i] = d;
         }
     }
 }

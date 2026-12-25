@@ -12,6 +12,9 @@ pub enum Sel {
     House(u32),
     Village(usize),
     Host(u32),
+    Animal(u32),
+    Shoal(usize),
+    Wildlife,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -57,7 +60,8 @@ pub struct Game {
     pub seen: usize,
 }
 
-const MAGIC: &[u8; 8] = b"WARLRD01";
+const MAGIC: &[u8; 8] = b"WARLRD02";
+const BEFORE_WILDLIFE: &[u8; 8] = b"WARLRD01";
 
 pub fn save_path() -> PathBuf {
     let base = std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or(".".into())).join(".local/share"));
@@ -70,10 +74,21 @@ pub fn encode(s: &Sim) -> Result<Vec<u8>, String> {
     Ok(v)
 }
 pub fn decode(b: &[u8]) -> Result<Sim, String> {
-    if b.len() < 8 || &b[..8] != MAGIC {
+    let old = b.starts_with(BEFORE_WILDLIFE);
+    if !old && !b.starts_with(MAGIC) {
         return Err("this save is from another version of the game".into());
     }
-    let mut s: Sim = postcard::from_bytes(&b[8..]).map_err(|e| e.to_string())?;
+    let mut s: Sim = if old {
+        // The same layout without the wildlife at the end: add an empty one, then fill it.
+        let mut v = b[8..].to_vec();
+        v.extend(postcard::to_stdvec(&Wild::default()).map_err(|e| e.to_string())?);
+        postcard::from_bytes(&v).map_err(|e| e.to_string())?
+    } else {
+        postcard::from_bytes(&b[8..]).map_err(|e| e.to_string())?
+    };
+    if s.wild.animals.is_empty() {
+        s.release_wild();
+    }
     s.buildings_dirty = true;
     Ok(s)
 }
@@ -173,7 +188,20 @@ impl Game {
                         self.goal.at = h.pos;
                     }
                 }
+                Sel::Animal(a) => {
+                    if let Some(a) = self.sim.wild.get(a) {
+                        self.goal.at = a.pos;
+                    }
+                }
+                Sel::Shoal(k) => self.goal.at = self.sim.wild.shoals[k].pos,
                 _ => self.follow = false,
+            }
+        }
+        if let Sel::Animal(a) = self.sel {
+            if self.sim.wild.get(a).is_none() {
+                let how = self.sim.wild.fates.iter().rev().find(|f| f.0 == a).map(|f| f.1.clone());
+                self.say(how.unwrap_or("It is gone.".into()));
+                (self.sel, self.follow) = (Sel::None, false);
             }
         }
         if self.active.is_none_or(|a| self.sim.host(a).is_none_or(|h| h.realm != PLAYER)) {
@@ -196,12 +224,16 @@ impl Game {
                 self.ping = None;
             }
         }
-        // Ease the camera.
+        // Ease the camera, up in the air if it follows a bird.
+        let lift = match self.sel {
+            Sel::Animal(a) if self.follow => self.sim.wild.get(a).map_or(0.0, |a| a.y.max(0.0)),
+            _ => 0.0,
+        };
         let g = &mut self.goal;
         g.at = g.at.clamp(Vec2::splat(20.0), Vec2::splat(1004.0));
         g.dist = g.dist.clamp(5.0, 900.0);
         g.tilt = g.tilt.clamp(-0.7, 0.7);
-        g.y = self.sim.world.h(g.at).max(0.0);
+        g.y = self.sim.world.h(g.at).max(0.0) + lift;
         let k = 1.0 - (-dt * 9.0).exp();
         let c = &mut self.cam;
         c.at = c.at.lerp(g.at, k);
@@ -272,6 +304,25 @@ impl Game {
                 best = (d + dist * 0.05, Sel::Person(id));
             }
         }
+        for a in self.sim.wild.animals.iter().filter(|a| a.act != Act::Den) {
+            let g = a.pos;
+            let y = self.sim.world.h(g).max(self.sim.world.river_at(g)).max(0.0) + a.y.max(0.0) + if a.sp.flies() { 0.1 } else { 0.4 };
+            let w = vec3(g.x, y, g.y);
+            let Some(s) = self.project(w) else { continue };
+            let dist = (w - self.eye).length();
+            if dist > 420.0 {
+                continue;
+            }
+            let big = if a.sp == Sp::Whale { 6.0 } else { 1.0 };
+            let r = (1100.0 * big * k / dist).clamp(13.0 * k, 80.0 * big * k);
+            let d = (s - px).length();
+            if d < r && d + dist * 0.05 < best.0 {
+                best = (d + dist * 0.05, Sel::Animal(a.id));
+            }
+        }
+        if let Sel::Animal(_) = best.1 {
+            return best.1;
+        }
         if let Sel::Person(p) = best.1 {
             if self.sim.p(p).captain && self.sim.realm_of(p) == PLAYER {
                 return Sel::Host(self.sim.p(p).host.unwrap());
@@ -279,6 +330,11 @@ impl Game {
             return best.1;
         }
         let Some(g) = self.ground_at(px) else { return Sel::None };
+        if self.sim.world.is_water(g) && self.cam.dist < 250.0 {
+            if let Some(k) = self.sim.wild.shoal_near(g, 4.5) {
+                return Sel::Shoal(k);
+            }
+        }
         let ray = (vec3(g.x, self.sim.world.h(g), g.y) - self.eye).normalize();
         let mut best = (f32::MAX, Sel::None);
         for (i, b) in self.sim.buildings.iter().enumerate() {
@@ -395,9 +451,36 @@ mod tests {
     }
 
     #[test]
+    fn saves_from_before_the_wildlife_still_open() {
+        let mut a = Sim::new(11, Rivals::None);
+        a.wild = Wild::default();
+        a.deer = (0..40).map(|k| { let p = a.villages[0].c + vec2(k as f32, 60.0); Beast { pos: p, prev: p, yaw: 0.0, goal: p, t: 0.0, owner: 0, shade: 0 } }).collect();
+        let mut old = encode(&a).unwrap();
+        old.truncate(old.len() - postcard::to_stdvec(&Wild::default()).unwrap().len());
+        old[..8].copy_from_slice(BEFORE_WILDLIFE);
+        let mut b = decode(&old).unwrap();
+        assert_eq!(a.live, b.live);
+        assert!(b.deer.is_empty() && b.wild.count(Sp::Deer) >= 40 && b.wild.count(Sp::Wolf) > 0);
+        for _ in 0..200 {
+            b.tick();
+        }
+        // Real saves, when there are some to try: WARLORDS_SAVES="a.save b.save"
+        for f in std::env::var("WARLORDS_SAVES").unwrap_or_default().split_whitespace() {
+            let mut s = decode(&std::fs::read(f).unwrap()).unwrap();
+            let folk = s.live.len();
+            for _ in 0..4800 {
+                s.tick();
+            }
+            println!("{f}: {folk} people, {} animals, {}", s.wild.animals.len(), s.date(s.day));
+            assert!(decode(&encode(&s).unwrap()).is_ok());
+        }
+    }
+
+    #[test]
     fn broken_saves_are_refused() {
         assert!(decode(b"nonsense").is_err());
         assert!(decode(b"WARLRD01xx").is_err());
+        assert!(decode(b"WARLRD02xx").is_err());
     }
 
     #[test]

@@ -24,6 +24,7 @@ impl Sim {
             rivals,
             won: false,
             dawn: 0,
+            wild: Wild::default(),
             search: Search::default(),
             crowd: vec![],
             startled: vec![],
@@ -40,7 +41,7 @@ impl Sim {
         for v in 0..s.villages.len() {
             s.populate(v);
         }
-        s.release_deer();
+        s.release_wild();
         s.claim_starts();
         s
     }
@@ -330,25 +331,6 @@ impl Sim {
                 if o != id {
                     let k = self.rng.range(5.0, 45.0);
                     self.bond(id, o, k);
-                }
-            }
-        }
-    }
-
-    fn release_deer(&mut self) {
-        for _ in 0..4000 {
-            if self.deer.len() >= 90 || self.world.trees.is_empty() {
-                break;
-            }
-            let t = self.world.trees[self.rng.below(self.world.trees.len())].p;
-            if self.villages.iter().any(|v| (v.c - t).length() < 60.0) {
-                continue;
-            }
-            for _ in 0..3 {
-                let p = t + vec2(self.rng.range(-5.0, 5.0), self.rng.range(-5.0, 5.0));
-                if self.world.walkable(p) {
-                    let (yaw, shade) = (self.rng.f() * 6.28, self.rng.below(256) as u8);
-                    self.deer.push(Beast { pos: p, prev: p, yaw, goal: p, t: 0.0, owner: 0, shade });
                 }
             }
         }

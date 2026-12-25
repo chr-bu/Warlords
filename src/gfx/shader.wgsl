@@ -240,6 +240,7 @@ fn pose(p0: vec3f, n0: vec3f, k: u32, an: u32, ph: f32) -> Pose {
       case 10u: { leg = s * 0.5; al = -2.3; ar = -2.3; lean = 0.1; bob = abs(cos(ph)) * 0.03; }        // carry on shoulder
       case 11u: { let w = sin(q * 1.7); drop = -0.3; ar = -0.9 + w * 0.5; al = ar; lean = -w * 0.25; } // row
       case 12u: { leg = s * 0.5; al = -0.75; ar = -0.75; lean = 0.12; }                               // push a cart
+      case 14u: { let w = smoothstep(-0.6, 0.3, sin(q * 1.2)); al = -1.5; ar = -1.25 + 0.35 * w; head = 0.05; }  // draw a bow
       case 13u: { drop = 0.0; ar = -0.6; al = -0.6; }                                                 // ride
       default: {}
     }
@@ -260,12 +261,38 @@ fn pose(p0: vec3f, n0: vec3f, k: u32, an: u32, ph: f32) -> Pose {
     var a = 0.0; let s = sin(ph); let q = sin(ph + 1.57);
     if (an == 21u) { a = select(s, -s, k == 11u || k == 12u) * 0.55; }
     if (an == 22u) { a = select(q, s, k >= 12u) * 0.95; }
-    if (k == 14u) { a = 0.0; if (an == 20u) { a = 0.95 * smoothstep(-0.2, 0.4, sin(t * 0.33 + ph * 3.0)); } }
+    if (an == 26u) { a = select(s, -s, k == 11u || k == 12u) * 0.4; }
+    if (an == 25u || an == 35u) { a = select(-1.5, 1.5, k >= 12u); }
+    if (k == 14u) { a = 0.0; if (an == 24u) { a = 0.07 * sin(t * 0.8 + ph); } if (an == 26u) { a = 0.42; } if (an == 35u) { a = 0.9; } if (an == 20u) { a = 0.95 * smoothstep(-0.2, 0.4, sin(t * 0.33 + ph * 3.0)); } }
     o = part(o.p, o.n, 0.68 * max(o.p.y, 0.6), select(0.0, 0.25, k == 14u), a);
   } else if (k == 15u || k == 16u) {
-    let a = sin(t * 13.0 + ph) * 0.75 * select(1.0, -1.0, k == 16u);
-    let c = cos(a); let s = sin(a);
-    o.p = vec3f(o.p.x * c - o.p.y * s, o.p.x * s + o.p.y * c, o.p.z);
+    let side = select(1.0, -1.0, k == 16u);
+    if (an == 28u || an == 29u || an == 31u) {
+      // Folded along the back.
+      let x = abs(o.p.x);
+      o.p = vec3f(side * (min(x, 0.1) + x * 0.03), o.p.y + 0.02 - x * 0.05, o.p.z * 0.7 - x * 0.32);
+      o.n = vec3f(side * 0.8, 0.6, 0.0);
+    } else {
+      var a = sin(t * 13.0 + ph) * 0.75;
+      if (an == 36u) { a = sin(t * 6.5 + ph) * 0.6 + sign(o.p.y) * 0.08; }
+      if (an == 27u) { a = 0.13 + 0.05 * sin(t * 1.3 + ph); }
+      a *= side;
+      let c = cos(a); let s = sin(a);
+      o.p = vec3f(o.p.x * c - o.p.y * s, o.p.x * s + o.p.y * c, o.p.z);
+    }
+  } else if (k == 17u) {
+    if (an == 23u || an == 27u || an == 29u || an == 36u) { o.p = vec3f(0.0); }
+  } else if (k == 18u) {
+    if (an == 31u) { o = part(o.p, o.n, 0.03, 0.1, 1.5 * smoothstep(0.0, 0.5, sin(t * 3.1 + ph))); }
+    if (an == 28u || an == 29u) { o.p.y += 0.012 * sin(t * 1.1 + ph); }
+  } else if (k == 19u) {
+    let w = clamp(0.55 - o.p.z, 0.0, 1.1); // the tail does the work
+    if (an == 32u) { o.p.x += sin(t * 9.0 + ph + o.p.z * 5.0) * 0.13 * w * w; }
+    if (an == 34u) { o.p.y += 0.04 * max(sin(ph + o.p.z * 4.0), 0.0); }
+    if (an == 33u) {
+      o.p.y += sin(t * 3.0 + o.p.z * 4.0) * 0.05 * w * w;
+      o = part(o.p, o.n, 0.0, 0.0, -ph);
+    }
   }
   return o;
 }
@@ -403,7 +430,7 @@ struct DV { @invariant @builtin(position) pos: vec4f, @location(0) lp: vec3f, @l
     if (m == 2u) { c *= 0.75 + 0.45 * vn(vec2f(i.lp.x * 9.0, i.lp.y * 2.4 + i.lp.z)) - 0.12 * step(0.86, fract(i.lp.y * 2.6)); }
     if (m == 1u) { c *= 0.86 + 0.2 * vn(i.lp.xy * 2.5 + i.lp.z * 2.0) - 0.22 * (1.0 - smoothstep(0.0, 0.9, i.lp.y)); }
   }
-  if (an >= 30u || thin > 0.0) {
+  if (an == 30u || an >= 40u || thin > 0.0) { // snow settles on things, not on animals
     let sn = smoothstep(0.3, 0.75, n.y + (vn(i.p.xz * 1.7) - 0.5) * 0.5) * smoothstep(0.2, 0.8, g.skyc.a);
     if (m != 8u) { c = mix(c, vec3f(0.82, 0.87, 0.94), sn * select(0.93, 0.7, m == 7u || m == 10u)); }
   }
@@ -612,6 +639,20 @@ fn corner(i: u32) -> vec2f { return array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1),
     p += vec3f((r - 0.5) * 0.9 * (1.0 - f * 0.8), 0.15 + f * 1.8, (r2 - 0.5) * 0.9 * (1.0 - f * 0.8)) * k.z;
     s = (0.42 * (1.0 - f) + 0.06) * k.z;
     c = vec4f(mix(vec3f(3.8, 1.9, 0.5), vec3f(2.2, 0.35, 0.05), f) * k.x, (1.0 - f) * 0.75);
+  } else if (e.w > 4.5) {
+    // A splash, or a whale's breath: k.w is how far along it is.
+    let f = k.w; let a = r * 6.283 + n; let tall = select(1.0, 4.5, e.w > 5.5);
+    let ring = n >= 8.0 && tall < 2.0;
+    if (ring) {
+      let b = n * 1.047;
+      p += vec3f(cos(b), 0.0, sin(b)) * (0.2 + f * 1.1) * k.z + vec3f(0.0, 0.03, 0.0);
+      s = (0.10 + 0.12 * f) * k.z;
+    } else {
+      p += vec3f(cos(a) * r2 * f * 0.8, (2.6 * f - 2.7 * f * f) * (0.35 + 0.65 * r) * tall * 0.6, sin(a) * r2 * f * 0.8) * k.z;
+      s = select(0.05, 0.16, tall > 2.0) * (1.0 + f) * k.z;
+    }
+    let l = g.sunc.rgb * g.sun.w * 0.6 + g.skyc.rgb * 0.7 + g.horc.rgb * 0.4;
+    c = vec4f(vec3f(0.85, 0.92, 0.95) * l, (1.0 - f) * select(0.8, 0.3, ring) * k.x);
   } else if (e.w > 2.5) {
     // Leaves and petals let go of the crown, tumble downwind and settle.
     let f = fract(t * (0.07 + 0.05 * r) + r2 + n * 0.071);

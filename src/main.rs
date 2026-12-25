@@ -68,6 +68,33 @@ fn shots(seed: u32) {
             g.meet_someone();
             g.goal.dist = f(2);
         }
+        if p[5] == "wildlife" {
+            g.sel = game::Sel::Wildlife;
+        }
+        // "see-wolf" (or "only-wolf", without panels) follows the first wolf that is about, "see-fish" a shoal and "see-hunt" somebody hunting.
+        if let Some(n) = p[5].strip_prefix("see-").or(p[5].strip_prefix("only-")) {
+            let home = g.goal.at;
+            let busy = [("hunt", sim::Kind::Hunt), ("feed", sim::Kind::Feed), ("angle", sim::Kind::Angle), ("watch", sim::Kind::Watch), ("boat", sim::Kind::Boat)].iter().find(|b| b.0 == n).map(|b| b.1);
+            for _ in 0..3000 {
+                if busy.is_none_or(|k| g.sim.live.iter().any(|&i| { let t = &g.sim.p(i).task; t.kind == k && t.doing })) {
+                    break;
+                }
+                g.sim.tick();
+            }
+            let w = &g.sim.wild;
+            g.sel = if let Some(k) = busy {
+                g.sim.live.iter().find(|&&i| { let t = &g.sim.p(i).task; t.kind == k && t.doing }).map_or(game::Sel::None, |&i| game::Sel::Person(i))
+            } else if n == "fish" {
+                w.shoal_near(home, 2000.0).map_or(game::Sel::None, game::Sel::Shoal)
+            } else {
+                w.animals.iter().filter(|a| a.sp.spec().name == n && a.act != sim::Act::Den).min_by(|a, b| (a.pos - home).length().total_cmp(&(b.pos - home).length())).map_or(game::Sel::None, |a| game::Sel::Animal(a.id))
+            };
+            g.follow = true;
+            if let game::Sel::Animal(a) = g.sel {
+                g.goal.yaw += g.sim.wild.get(a).unwrap().yaw;
+            }
+            g.update(0.0);
+        }
         g.cam = g.goal.clone();
         g.fresh_land = true;
         for _ in 0..40 {
@@ -80,7 +107,7 @@ fn shots(seed: u32) {
         let mut ui = None;
         for k in 0..3 {
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))), time: Some(ctx.cumulative_frame_nr() as f64 + k as f64), ..Default::default() };
-            let out = ctx.run(input, |c| if p[5] != "none" { ui::draw(c, &mut g) });
+            let out = ctx.run(input, |c| if p[5] != "none" && !p[5].starts_with("only-") { ui::draw(c, &mut g) });
             let jobs = ctx.tessellate(out.shapes, 1.0);
             let sc = app::picture(&mut g, (w, h), 0.01);
             if k < 2 {
@@ -110,10 +137,14 @@ fn simulate(seed: u32, years: f32) {
     let end = s.day + years * sim::YEAR;
     let mut last = s.day as u32;
     let mut worst = 0u128;
+    let mut fates = std::collections::BTreeMap::<String, u32>::new();
     while s.day < end {
         let q = std::time::Instant::now();
         s.tick();
         worst = worst.max(q.elapsed().as_micros());
+        for (_, how) in s.wild.fates.drain(..) {
+            *fates.entry(if let Some(i) = how.find(" fell to ") { how[..i].to_string() + " was shot." } else { how }).or_insert(0) += 1;
+        }
         if s.day as u32 != last {
             last = s.day as u32;
             if last % 2 == 0 {
@@ -123,7 +154,7 @@ fn simulate(seed: u32, years: f32) {
                 let low = s.villages.iter().filter(|v| v.food < 1.0).count();
                 let m: f32 = s.live.iter().map(|&p| s.p(p).mood).sum::<f32>() / s.live.len() as f32;
                 let r: Vec<usize> = (0..5).map(|r| s.holdings(r)).collect();
-                println!("{:<18} pop {} food/head {f:.1} (empty {low}) wood {w:.0} wares {g:.0} mood {m:.0} realms {r:?} hosts {} deer {}", s.date(s.day), s.live.len(), s.hosts.len(), s.deer.len());
+                println!("{:<18} pop {} food/head {f:.1} (empty {low}) wood {w:.0} wares {g:.0} mood {m:.0} realms {r:?} hosts {}\n     {}", s.date(s.day), s.live.len(), s.hosts.len(), sim::Sp::ALL.iter().map(|&a| format!("{} {}", a.spec().name, s.wild.count(a))).chain([format!("sheep {} fish {:.0} thin shoals {} grass {:.2}", s.sheep.len(), s.wild.fish(), s.wild.shoals.iter().filter(|h| h.n < h.room * 0.5).count(), s.wild.forage.iter().sum::<f32>() / s.wild.forage.iter().filter(|f| **f > 0.0).count().max(1) as f32)]).collect::<Vec<_>>().join(", "));
             }
         }
     }
@@ -133,6 +164,10 @@ fn simulate(seed: u32, years: f32) {
     }
     let n = |w: sim::What| s.events.iter().filter(|e| e.what == w).count();
     println!("{:.0} ticks/s, worst tick {worst} us; recent events: births {} deaths {} love {} rule {} clash {}", (years * sim::YEAR * sim::DAY / sim::DT) / t.elapsed().as_secs_f32(), n(sim::What::Birth), n(sim::What::Death), n(sim::What::Love), n(sim::What::Rule), n(sim::What::Clash));
+    println!("{}", fates.iter().map(|(k, n)| format!("{n} x {k}")).collect::<Vec<_>>().join("  "));
+    for e in s.events.iter().filter(|e| e.what == sim::What::Wild).rev().take(24) {
+        println!("  {}: {}", s.date(e.day), e.text);
+    }
     for e in s.events.iter().filter(|e| e.realm < 5).rev().take(8) {
         println!("  {}: {}", s.date(e.day), e.text);
     }

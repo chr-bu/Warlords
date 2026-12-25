@@ -2,7 +2,7 @@
 use crate::audio;
 use crate::game::*;
 use crate::gfx::{self, Gpu, scene};
-use crate::sim::{DT, FeastKind, PLAYER, Season, Sky, What};
+use crate::sim::*;
 use crate::ui;
 use crate::util::sstep;
 use glam::{Vec2, vec2};
@@ -217,6 +217,7 @@ impl ApplicationHandler for App {
                         g.paused = false;
                     }
                     KeyCode::KeyN => g.meet_someone(),
+                    KeyCode::KeyV => g.sel = if g.sel == Sel::Wildlife { Sel::None } else { Sel::Wildlife },
                     KeyCode::KeyF => g.follow = !g.follow,
                     KeyCode::KeyB => g.borders = !g.borders,
                     KeyCode::KeyC => g.news = !g.news,
@@ -368,6 +369,9 @@ fn hear(g: &mut Game, mix: &Mutex<audio::Mix>) {
     }
     let feast = s.villages.iter().any(|v| (v.c - g.cam.at).length() < 40.0 && v.feast.is_some_and(|f| f.0 == s.day as u32 && !matches!(f.1, FeastKind::Yule)));
     let k = if g.sound { 1.0 } else { 0.0 };
+    // How near the closest one of a kind is, 0 to 1. Calls carry further in the open.
+    let call = |sp: Sp, r: f32| s.wild.animals.iter().filter(|a| a.sp == sp && a.act != Act::Den).map(|a| 1.0 - (a.pos - g.cam.at).length() / r).fold(0.0f32, f32::max) * near * k;
+    let calls = [call(Sp::Wolf, 330.0) * (1.0 - day), 0.6 * (1.0 - day) * near * k * (1.0 - s.wet) * (1.0 - wet), call(Sp::Gull, 90.0) * day, call(Sp::Crow, 80.0) * day, call(Sp::Duck, 45.0) * day];
     let mut m = mix.lock().unwrap();
     m.wind = k * (0.35 + 0.5 * s.cloud + 0.3 * (1.0 - near));
     m.rain = k * if s.sky == Sky::Snow { 0.0 } else { s.wet };
@@ -377,6 +381,7 @@ fn hear(g: &mut Game, mix: &Mutex<audio::Mix>) {
     m.fire = k * if lit { (1.0 - sstep(8.0, 40.0, fire)) * near } else { 0.0 };
     m.effects = k;
     m.music = if g.music { if feast && lit { 0.75 } else { 0.5 } } else { 0.0 };
+    m.calls = calls;
     m.winter = winter;
     if bell {
         m.bell = m.bell.wrapping_add(1);

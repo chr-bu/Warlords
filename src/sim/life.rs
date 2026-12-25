@@ -164,13 +164,7 @@ impl Sim {
                 _ => {}
             }
         }
-        while self.deer.len() < 70 && self.season() == Season::Spring {
-            let Some(d) = self.deer.first().cloned() else { break };
-            let i = self.rng.below(self.deer.len());
-            let mut f = self.deer.get(i).cloned().unwrap_or(d);
-            f.goal = f.pos;
-            self.deer.push(f);
-        }
+        self.wild_day();
         self.dawn = 1;
     }
 

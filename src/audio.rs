@@ -14,6 +14,7 @@ pub struct Mix {
     pub fire: f32,
     pub music: f32,
     pub effects: f32,
+    pub calls: [f32; 5], // how close to a wolf at night, an owl, a gull, a crow, a duck
     pub winter: bool,
     pub bell: u32,
     pub stop: bool,
@@ -84,6 +85,7 @@ struct Chirp {
     pan: f32,
     amp: f32,
     trill: f32,
+    rough: f32, // hoarseness
 }
 
 pub struct Synth {
@@ -100,6 +102,28 @@ pub struct Synth {
     ring: f32,
     echo: Vec<[f32; 2]>,
     ei: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every call can be heard, and none of them is loud enough to startle.
+    #[test]
+    fn animal_calls_are_audible_but_gentle() {
+        for k in 0..5 {
+            let mut m = Mix::default();
+            m.calls[k] = 1.0;
+            let mut s = Synth::new();
+            let mut out = vec![0f32; 2048];
+            let mut top = 0f32;
+            for _ in 0..3000 {
+                s.fill(&m, &mut out);
+                top = out.iter().fold(top, |a, b| a.max(b.abs()));
+            }
+            assert!(top > 0.004 && top < 0.12, "call {k}: {top}");
+        }
+    }
 }
 
 impl Synth {
@@ -150,7 +174,49 @@ impl Synth {
             let k = 2 + self.r.below(5);
             let (sweep, trill) = (self.r.range(-900.0, 1300.0), if self.r.chance(0.4) { 28.0 } else { 0.0 });
             for i in 0..k {
-                self.chirps.push(Chirp { t: -(i as f32) * self.r.range(0.10, 0.17), len: self.r.range(0.05, 0.12), f: f + self.r.range(-200.0, 200.0), sweep, pan, amp, trill });
+                self.chirps.push(Chirp { t: -(i as f32) * self.r.range(0.10, 0.17), len: self.r.range(0.05, 0.12), f: f + self.r.range(-200.0, 200.0), sweep, pan, amp, trill, rough: 0.0 });
+            }
+        }
+        for (k, near) in m.calls.iter().enumerate() {
+            // Calls a minute, each made of a few notes.
+            if !self.r.chance(near.min(1.0) * block * [4.0, 5.0, 16.0, 9.0, 8.0][k] / 60.0) {
+                continue;
+            }
+            let pan = self.r.range(0.15, 0.85);
+            let v = 0.35 + 0.65 * near.min(1.0);
+            let r = &mut self.r;
+            let mut note = |t: f32, len: f32, f: f32, sweep: f32, amp: f32, trill: f32, rough: f32| self.chirps.push(Chirp { t: -t, len, f, sweep, pan, amp: amp * v, trill, rough });
+            match k {
+                0 => {
+                    let f = r.range(330.0, 420.0);
+                    note(0.0, 0.7, f * 0.75, 260.0, 0.02, 0.0, 0.4);
+                    note(0.55, r.range(2.2, 3.4), f, -70.0, 0.034, 0.0, 0.4);
+                    if r.chance(0.6) { note(1.7, r.range(2.0, 3.0), f * 1.22, -90.0, 0.018, 0.0, 0.4) }
+                }
+                1 => {
+                    let f = r.range(350.0, 410.0);
+                    for (t, len) in [(0.0, 0.5), (1.3, 0.16), (1.55, 0.16), (1.85, 0.75)] {
+                        note(t, len, f, -30.0, 0.03, 0.0, 0.0);
+                    }
+                }
+                2 => {
+                    let f = r.range(1150.0, 1450.0);
+                    for i in 0..2 + r.below(4) {
+                        note(i as f32 * 0.34, 0.27, f, -620.0, 0.018, 0.0, 2.0);
+                    }
+                }
+                3 => {
+                    let f = r.range(620.0, 760.0);
+                    for i in 0..2 + r.below(2) {
+                        note(i as f32 * 0.42, 0.24, f, -160.0, 0.022, 74.0, 5.0);
+                    }
+                }
+                _ => {
+                    let f = r.range(420.0, 520.0);
+                    for i in 0..2 + r.below(4) {
+                        note(i as f32 * 0.21, 0.13, f, -140.0, 0.018 / (1.0 + i as f32 * 0.25), 46.0, 6.0);
+                    }
+                }
             }
         }
         if self.bell != m.bell {
@@ -195,7 +261,8 @@ impl Synth {
                 c.t += dt;
                 if c.t > 0.0 && c.t < c.len {
                     let k = c.t / c.len;
-                    let v = ((c.f + c.sweep * k * 0.5) * c.t * 6.283 + (c.trill * c.t * 6.283).sin() * 2.0).sin() * (k * 3.1416).sin() * c.amp;
+                    let v = ((c.f + c.sweep * k * 0.5) * c.t * 6.283 + (c.trill * c.t * 6.283).sin() * 2.0).sin();
+                    let v = if c.rough > 0.0 { (v * (1.0 + c.rough) + c.rough * 0.12).tanh() } else { v } * (k * 3.1416).sin() * c.amp;
                     l += v * (1.0 - c.pan);
                     r += v * c.pan;
                 }

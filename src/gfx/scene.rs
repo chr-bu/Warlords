@@ -74,6 +74,8 @@ pub struct Decor {
     pub bushes: Vec<(Vec2, f32)>,
     pub wind: f32,  // strength: 0.3 a breath, 1 fresh, 1.4 stormy
     pub blown: f32, // how far the air has moved, m
+    pub splashes: Vec<(Vec2, f32)>,
+    pub arrows: Vec<(Vec2, Vec2, f32)>,
 }
 
 fn rgb(c: [u8; 3]) -> [u8; 4] {
@@ -137,12 +139,19 @@ impl Decor {
                 self.flocks.push(Flock { c: vec3(p.x, y, p.y), dir: r.f() * 6.28, n: 5 + r.below(8) as u32, life: 16.0, up: 2.6, gull: false });
             }
         }
+        let near = 60.0 + cam.dist;
+        self.splashes.extend(s.wild.splashes.drain(..).filter(|p| (*p - cam.at).length() < near).map(|p| (p, 0.0)));
+        self.arrows.extend(s.wild.shots.drain(..).map(|(a, b)| (a, b, 0.0)));
+        self.splashes.iter_mut().for_each(|p| p.1 += dt);
+        self.splashes.retain(|p| p.1 < 1.0);
+        self.arrows.iter_mut().for_each(|a| a.2 += dt * 26.0 / (a.1 - a.0).length().max(1.0));
+        self.arrows.retain(|a| a.2 < 1.6);
         let day = (6.0..20.0).contains(&s.hour());
         if day && self.flocks.len() < 7 && r.chance(dt * 0.25) {
             let p = cam.at + Vec2::from_angle(r.f() * 6.28) * (30.0 + r.f() * (60.0 + cam.dist));
             let h = s.world.h(p);
-            let gull = h < 1.5;
-            self.flocks.push(Flock { c: vec3(p.x, h.max(0.0) + 10.0 + r.f() * 10.0, p.y), dir: r.f() * 6.28, n: if gull { 3 + r.below(6) as u32 } else { 6 + r.below(14) as u32 }, life: 45.0, up: 0.0, gull });
+            let gull = false; // gulls and crows are real ones now
+            if h > 1.0 { self.flocks.push(Flock { c: vec3(p.x, h.max(0.0) + 10.0 + r.f() * 10.0, p.y), dir: r.f() * 6.28, n: if gull { 3 + r.below(6) as u32 } else { 6 + r.below(14) as u32 }, life: 45.0, up: 0.0, gull }); }
         }
         let t = self.time;
         for f in &mut self.flocks {
@@ -189,6 +198,35 @@ fn gust(p: Vec2, blown: f32, strength: f32) -> f32 {
     let q = p - wd * blown;
     let front = vn(q.dot(wd) * 0.055, q.dot(vec2(-wd.y, wd.x)) * 0.02);
     strength * (0.22 + 1.15 * front * front + 0.3 * vn(q.x * 0.17, q.y * 0.17))
+}
+
+/// Model, size and colours of an animal.
+fn look(a: &Animal, tint: impl Fn([f32; 3], f32) -> [u8; 4], sh: f32, day: f32) -> (M, f32, [u8; 4], [u8; 4], [u8; 4]) {
+    let own = |m: M, k: f32, c: [f32; 3]| (m, k, tint(c, sh), tint(c, sh), tint([c[0] * 0.6, c[1] * 0.6, c[2] * 0.6], sh));
+    match a.sp {
+        Sp::Deer => own(if a.female || a.age(day) < 0.9 { M::Hind } else { M::Deer }, if a.female { 0.97 } else { 1.06 }, [162.0, 112.0, 70.0]),
+        Sp::Boar => own(M::Boar, 0.95, if a.age(day) < 0.6 { [168.0, 120.0, 78.0] } else { [84.0, 68.0, 58.0] }),
+        Sp::Hare => own(M::Hare, 0.46, [156.0, 126.0, 94.0]),
+        Sp::Fox => own(M::Fox, 0.62, [208.0, 104.0, 44.0]),
+        Sp::Wolf => (M::Wolf, 1.04, tint([128.0, 122.0, 116.0], sh), tint([172.0, 164.0, 152.0], sh), [255; 4]),
+        Sp::Dog => {
+            let (c, d) = [([52.0, 46.0, 44.0], [236.0, 232.0, 224.0]), ([150.0, 104.0, 64.0], [232.0, 222.0, 204.0]), ([206.0, 178.0, 134.0], [226.0, 208.0, 174.0])][a.shade as usize % 3];
+            (M::Wolf, 0.72, tint(c, sh), tint(d, sh), [255; 4])
+        }
+        Sp::Bear => own(M::Bear, 1.15, [104.0, 72.0, 50.0]),
+        Sp::Duck => (M::Duck, 1.05, tint(if a.female { [150.0, 118.0, 84.0] } else { [176.0, 170.0, 162.0] }, sh), tint(if a.female { [140.0, 108.0, 76.0] } else { [30.0, 104.0, 70.0] }, sh), [92, 84, 80, 255]),
+        Sp::Heron => (M::Heron, 1.15, tint([164.0, 174.0, 186.0], sh), [232, 234, 236, 255], [70, 78, 92, 255]),
+        Sp::Eagle => (M::Eagle, 1.2, tint([104.0, 76.0, 52.0], sh), tint([206.0, 178.0, 130.0], sh), [62, 46, 36, 255]),
+        Sp::Crow => (M::Gull, 1.0, [48, 46, 52, 255], [40, 38, 44, 255], [38, 36, 44, 255]),
+        Sp::Gull => (M::Gull, 1.15, [236, 238, 240, 255], [250, 250, 250, 255], [96, 100, 108, 255]),
+        Sp::Hen => {
+            let c = [[232.0, 226.0, 214.0], [176.0, 98.0, 52.0], [84.0, 66.0, 56.0]][a.shade as usize % 3];
+            (M::Hen, 1.15, tint(c, sh), tint(c, sh), [54, 60, 52, 255])
+        }
+        Sp::Seal => own(M::Seal, 1.75, [134.0, 128.0, 120.0]),
+        Sp::Dolphin => own(M::Dolphin, 2.6, [92.0, 106.0, 122.0]),
+        Sp::Whale => own(M::Whale, 13.0, [66.0, 76.0, 88.0]),
+    }
 }
 
 pub struct Extra {
@@ -301,6 +339,14 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             continue;
         }
         let k = tr.size * tr.growth(day);
+        if cam.dist < 45.0 && q < 60.0 {
+            // Up close, a crown between the eye and what it looks at would fill the whole picture.
+            let (c, to) = (p + Vec3::Y * 3.4 * k, focus - eye);
+            let u = ((c - eye).dot(to) / to.length_squared()).clamp(0.0, 1.0);
+            if (eye + to * u - c).length() < 2.5 * k {
+                continue;
+            }
+        }
         let lod = if q < 75.0 { 0 } else if q < 240.0 { 1 } else { 2 };
         let m = match tr.kind {
             0 => [M::Pine, M::PineFar, M::PineFar][lod],
@@ -472,12 +518,11 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
     }
 
     // ------------------------------------------------ animals
-    d.beast_walk.resize(s.sheep.len() + s.deer.len(), 0.0);
-    for (k, a) in s.sheep.iter().chain(&s.deer).enumerate() {
-        let sheep = k < s.sheep.len();
+    d.beast_walk.resize(s.sheep.len(), 0.0);
+    for (k, a) in s.sheep.iter().enumerate() {
         let pos = a.prev.lerp(a.pos, x.alpha);
         let v = (a.pos - a.prev).length() / DT;
-        d.beast_walk[k] += v * dt * if sheep { 5.5 } else { 3.4 };
+        d.beast_walk[k] += v * dt * 5.5;
         let p = vec3(pos.x, s.world.stand(pos), pos.y);
         if (p - eye).length() > 380.0 || !sees(p, 1.0) {
             continue;
@@ -485,8 +530,179 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         let mut i = plain(p, a.yaw, Vec3::splat(0.92 + a.shade as f32 / 1500.0), if v < 0.05 { 20 } else if v > 3.0 { 22 } else { 21 });
         i.ph = d.beast_walk[k] + if v < 0.05 { a.shade as f32 } else { 0.0 };
         let sh = a.shade as f32 / 255.0;
-        i.c1 = if !sheep { [(150.0 + sh * 24.0) as u8, (104.0 + sh * 16.0) as u8, 66, 255] } else if a.shade > 235 { [70, 60, 54, 255] } else { [(226.0 + sh * 24.0) as u8, (218.0 + sh * 22.0) as u8, (200.0 + sh * 16.0) as u8, 255] };
-        b[if sheep { M::Sheep } else { M::Deer } as usize].push(i);
+        i.c1 = if a.shade > 235 { [70, 60, 54, 255] } else { [(226.0 + sh * 24.0) as u8, (218.0 + sh * 22.0) as u8, (200.0 + sh * 16.0) as u8, 255] };
+        b[M::Sheep as usize].push(i);
+    }
+    let w = &s.world;
+    let surface = |p: Vec2| w.h(p).max(w.river_at(p)).max(0.0);
+    let tint = |c: [f32; 3], sh: f32| { let k = 0.86 + sh * 0.28; [(c[0] * k).min(255.0) as u8, (c[1] * k).min(255.0) as u8, (c[2] * k).min(255.0) as u8, 255] };
+    for a in &s.wild.animals {
+        if a.act == Act::Den {
+            continue;
+        }
+        let pos = a.prev.lerp(a.pos, x.alpha);
+        let small = matches!(a.sp, Sp::Hare | Sp::Hen | Sp::Duck | Sp::Crow | Sp::Gull);
+        let mut p = vec3(pos.x, 0.0, pos.y);
+        let q = (vec3(pos.x, w.h(pos), pos.y) - eye).length();
+        if q > if small { 330.0 } else { 640.0 } || !sees(vec3(pos.x, w.h(pos).max(0.0) + a.y, pos.y), if a.sp == Sp::Whale { 9.0 } else { 1.5 }) {
+            continue;
+        }
+        let y = lerp(a.py, a.y, x.alpha);
+        let step = (a.pos - a.prev).length();
+        let v = step / DT;
+        // Like the people, a little larger from far away.
+        let far = lerp(1.0, 1.8, sstep(90.0, 420.0, q));
+        let sh = a.shade as f32 / 255.0;
+        let grown = a.size(day) * (0.94 + sh * 0.12) * far;
+        let ph = a.gait - (1.0 - x.alpha) * step * 3.4;
+        let (m, k, c1, c2, c3) = look(a, tint, sh, day);
+        let size = k * grown;
+        let own = a.id as f32 * 1.7 % 40.0;
+        let (an, ph) = if a.sp.at_sea() {
+            match a.act {
+                Act::Swim if a.sp == Sp::Seal => {
+                    p.y = -0.075 * size;
+                    (32, own)
+                }
+                Act::Swim => {
+                    p.y = y;
+                    // Nose up on the way up, down on the way down.
+                    (33, ((a.y - a.py) / step.max(0.05)).atan().clamp(-0.6, 0.6) * if a.sp == Sp::Whale { 0.6 } else { 1.0 })
+                }
+                _ => {
+                    p.y = w.h(pos) + 0.13 * size;
+                    (34, if v > 0.05 { t * 6.0 + own } else { 0.0 })
+                }
+            }
+        } else if a.sp.flies() || a.sp == Sp::Hen {
+            let leg = match a.sp { Sp::Heron => 0.62, Sp::Eagle => 0.24, Sp::Hen => 0.2, Sp::Duck => 0.13, _ => 0.15 } * size;
+            let air = y > 0.12 && a.sp != Sp::Hen;
+            p.y = surface(pos) + y;
+            if air {
+                (if a.act == Act::Soar { 27 } else if a.sp == Sp::Duck { 23 } else { 36 }, own)
+            } else if a.act == Act::Float {
+                p.y += 0.03 * size + (t * 1.3 + own).sin() * 0.012;
+                (29, own)
+            } else {
+                p.y = if a.sp == Sp::Heron { w.h(pos).max(surface(pos) - 0.35) } else { p.y } + leg;
+                (if a.act == Act::Graze { 31 } else { 28 }, own)
+            }
+        } else {
+            p.y = w.h(pos).max(surface(pos) - 0.4 * size);
+            if v > 3.0 {
+                (22, ph)
+            } else if v > 0.05 {
+                (if a.act == Act::Stalk { 26 } else { 21 }, ph)
+            } else {
+                match a.act {
+                    Act::Graze | Act::Eat => (20, own),
+                    Act::Sleep => {
+                        p.y -= if a.sp == Sp::Deer { 0.4 } else { 0.3 } * size;
+                        (25, own)
+                    }
+                    _ => (24, own),
+                }
+            }
+        };
+        let mut i = plain(p, a.yaw, Vec3::splat(size), an);
+        (i.ph, i.c1, i.c2, i.c3) = (ph, c1, c2, c3);
+        b[m as usize].push(i);
+        if a.sp == Sp::Whale && a.y > 0.0 && a.y > a.py {
+            let f = (a.y / 0.3).min(1.0);
+            let n = vec2(a.yaw.sin(), a.yaw.cos()) * size * 0.3;
+            puffs.push([p.x + n.x, 0.8, p.z + n.y, 6.0, 0.8, own, 1.3, f]);
+        }
+    }
+    for c in &s.wild.carcasses {
+        let p = ground(c.pos);
+        if (p - eye).length() > 300.0 || !sees(p, 1.5) {
+            continue;
+        }
+        let (m, c1) = match c.sp { Sp::Deer => (M::Hind, [150, 108, 72, 255]), Sp::Boar => (M::Boar, [84, 68, 58, 255]), Sp::Wolf => (M::Wolf, [120, 114, 108, 255]), Sp::Hare => (M::Hare, [150, 122, 92, 255]), Sp::Duck => (M::Duck, [130, 110, 90, 255]), _ => (M::Sheep, [226, 218, 200, 255]) };
+        let k = match c.sp { Sp::Hare => 0.45, _ => 1.0 } * c.size;
+        let mut i = plain(p - Vec3::Y * if c.sp == Sp::Duck { 0.0 } else { 0.42 * k }, c.yaw, Vec3::splat(k), if c.sp == Sp::Duck { 29 } else { 35 });
+        (i.c1, i.c2) = (c1, c1);
+        b[m as usize].push(i);
+    }
+    // Shoals: dark backs just under the surface, and now and then one that jumps.
+    let salmon = s.season() == Season::Autumn;
+    for (k, sl) in s.wild.shoals.iter().enumerate() {
+        let c = sl.prev.lerp(sl.pos, x.alpha);
+        let q = (vec3(c.x, 0.0, c.y) - eye).length();
+        if q > 280.0 || !sees(vec3(c.x, surface(c), c.y), 6.0) {
+            continue;
+        }
+        let n = (sl.n * 0.5).clamp(2.0, 40.0) as u32;
+        let river = sl.river.is_some();
+        let (f, r) = (vec2(sl.yaw.sin(), sl.yaw.cos()), vec2(sl.yaw.cos(), -sl.yaw.sin()));
+        let size = if river { 0.62 } else { [0.42, 0.5, 0.75][k % 3] } * lerp(1.0, 1.6, sstep(60.0, 220.0, q));
+        for i in 0..n {
+            let h = i as f32;
+            let (a, d) = (h * 2.4 + k as f32, 0.46 * (h + 0.5).sqrt() * size.sqrt() * 1.3);
+            let wob = vec2((t * 0.6 + h * 1.9).sin(), (t * 0.47 + h * 2.7).cos()) * 0.28;
+            let o = f * (a.cos() * d * 1.6 + wob.x) + r * (a.sin() * d + wob.y) * if river { 0.4 } else { 1.0 };
+            let at = c + o;
+            let lvl = if river { w.river_at(at) } else { 0.0 };
+            if lvl < -900.0 || w.h(at) > lvl - 0.2 {
+                continue;
+            }
+            let mut j = plain(vec3(at.x, lvl + 0.012, at.y), sl.yaw + (t * 0.9 + h * 2.1).sin() * 0.3, vec3(size, size * 0.1, size), 32);
+            j.ph = h * 1.3;
+            j.c1 = if river { [46, 62, 48, 255] } else { [30, 58, 68, 255] };
+            let every = if river && salmon { 3.0 } else { 11.0 };
+            let u = (t / every + k as f32 * 0.37).fract() * every;
+            if i == 0 && u < 0.8 {
+                // Up, over and back in.
+                let g = u / 0.8;
+                j.s = Vec3::splat(size);
+                j.p.y = lvl + (g * 3.1416).sin() * 0.65;
+                j.p += vec3(f.x, 0.0, f.y) * (g - 0.5) * 1.1;
+                j.an = 33;
+                j.ph = (0.5 - g) * 1.9;
+                j.c1 = [150, 166, 172, 255];
+            }
+            if i == 0 && u < 1.7 && q < 160.0 {
+                let after = u > 0.8;
+                puffs.push([j.p.x, lvl + 0.02, j.p.z, 5.0, 0.9, h + k as f32, 0.55, if after { (u - 0.8) / 0.9 } else { u / 0.9 }]);
+            }
+            b[M::Fish as usize].push(j);
+        }
+    }
+    for (p, age) in &d.splashes {
+        let q = vec3(p.x, surface(*p) + 0.02, p.y);
+        if sees(q, 2.0) {
+            puffs.push([q.x, q.y, q.z, 5.0, 1.0, p.x * 0.7, 1.0, *age]);
+        }
+    }
+    for (from, to, u) in &d.arrows {
+        // It flies in a shallow arc and stands in the ground for a moment.
+        let k = u.min(1.0);
+        let at = from.lerp(*to, k);
+        let d = *to - *from;
+        let y = lerp(w.h(*from) + 1.3, surface(*to) + 0.35, k) + k * (1.0 - k) * d.length() * 0.12;
+        b[M::Arrow as usize].push(plain(vec3(at.x, y, at.y), d.x.atan2(d.y), Vec3::ONE, 41));
+    }
+    // Butterflies over the summer grass.
+    if cam.dist < 80.0 && s.wet < 0.3 && (7.0..19.0).contains(&s.hour()) && (0.8..4.6).contains(&y) {
+        for k in 0..64 {
+            let cell = (cam.at / 9.0).floor() + vec2((k % 8) as f32 - 4.0, (k / 8) as f32 - 4.0);
+            let r = hash2(cell.x as i32, cell.y as i32, 71);
+            if r > 0.45 {
+                continue;
+            }
+            let u = t * (0.25 + r * 0.3) + r * 90.0;
+            let at = (cell + vec2(0.5 + 0.45 * u.sin(), 0.5 + 0.45 * (u * 1.37).cos())) * 9.0;
+            if w.is_water(at) || w.h(at) > 26.0 {
+                continue;
+            }
+            let p = vec3(at.x, w.h(at) + 0.7 + 0.35 * (u * 4.0).sin(), at.y);
+            if (p - eye).length() < 70.0 && sees(p, 0.5) {
+                let mut i = plain(p, u * 1.3, vec3(0.26, 0.26, 0.42), 23);
+                i.ph = r * 40.0;
+                i.c1 = [[248, 236, 150, 255], [250, 250, 244, 255], [226, 128, 52, 255], [120, 150, 226, 255]][(r * 97.0) as usize % 4];
+                b[M::Bird as usize].push(i);
+            }
+        }
     }
     for fk in &d.flocks {
         let k = if fk.life < 2.0 { fk.life * 0.5 } else { 1.0 };
@@ -542,7 +758,11 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
                 Kind::Sow | Kind::Tend | Kind::Harvest | Kind::Herbs => 3,
                 Kind::Chop | Kind::Smith | Kind::Build => 4,
                 Kind::Mend if p.job != Job::Child => 4,
-                Kind::Fish => 6,
+                Kind::Fish | Kind::Angle => 6,
+                Kind::Hunt => 14,
+                Kind::Fetch => 3,
+                Kind::Feed => 9,
+                Kind::Watch => if id % 2 == 0 { 5 } else { 1 },
                 Kind::Feast if p.task.r == 1 => 7,
                 Kind::Feast => if id % 2 == 0 { 9 } else { 5 },
                 Kind::Fight => 8,
@@ -635,9 +855,9 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         match p.task.kind {
             Kind::Sow | Kind::Tend | Kind::Harvest => add(M::Hoe, under),
             Kind::Chop => add(M::Axe, under),
-            Kind::Fish => add(M::Rod, under),
+            Kind::Fish | Kind::Angle => add(M::Rod, under),
             Kind::Herd => add(M::Crook, under),
-            Kind::Hunt => add(M::Bow, under),
+            Kind::Hunt | Kind::Fetch => add(M::Bow, under),
             Kind::Smith | Kind::Build | Kind::Mend if p.job != Job::Child => add(M::Hammer, under),
             _ => {}
         }
@@ -645,7 +865,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             Item::Sheaf => add(M::Sheaf, under),
             Item::Log => add(M::LogLoad, under),
             Item::FishBasket => add(M::Basket, under),
-            Item::Sack | Item::Game => add(M::Sack, under),
+            Item::Sack | Item::Game | Item::SmallGame | Item::Boar | Item::Pelt => add(M::Sack, under),
             Item::Cart => {
                 let mut j = i;
                 j.an = 0;
