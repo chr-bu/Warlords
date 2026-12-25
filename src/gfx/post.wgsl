@@ -22,8 +22,30 @@ fn film(x0: vec3f) -> vec3f {
   let x = x0 * 0.92;
   return clamp((x * (2.4 * x + 0.05)) / (x * (2.2 * x + 0.62) + 0.13), vec3f(0.0), vec3f(1.0));
 }
+// Catmull-Rom in nine reads: keeps edges crisp when the scenery is drawn smaller than the screen.
+fn enlarge(uv: vec2f) -> vec3f {
+  let size = vec2f(textureDimensions(a)); let p = uv * size;
+  let c = floor(p - 0.5) + 0.5; let f = p - c;
+  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f)); let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  let w2 = f * (0.5 + f * (2.0 - 1.5 * f)); let w3 = f * f * (-0.5 + 0.5 * f);
+  let w12 = w1 + w2;
+  var at = array<vec2f, 3>((c - 1.0) / size, (c + w2 / w12) / size, (c + 2.0) / size);
+  var w = array<vec2f, 3>(w0, w12, w3);
+  var sum = vec3f(0.0); var lo = vec3f(1e6); var hi = vec3f(0.0);
+  for (var y = 0; y < 3; y++) { for (var x = 0; x < 3; x++) {
+    // Squeeze bright spots so that they do not ring.
+    let t = textureSampleLevel(a, s, vec2f(at[x].x, at[y].y), 0.0).rgb; let v = t / (1.0 + t);
+    sum += v * w[x].x * w[y].y; lo = min(lo, v); hi = max(hi, v);
+  } }
+  sum = clamp(sum, lo, min(hi, vec3f(0.999)));
+  return sum / (1.0 - sum);
+}
 @fragment fn fs_final(i: V) -> @location(0) vec4f {
-  var c = textureSample(a, s, i.uv).rgb + textureSample(b, s, i.uv).rgb * 0.30;
+  // How many pixels of scenery there are to one of the screen.
+  let k = fwidth(i.uv.x) * f32(textureDimensions(a).x);
+  var c = textureSampleLevel(a, s, i.uv, 0.0).rgb;
+  if (k < 0.995) { c = enlarge(i.uv); }
+  c += textureSampleLevel(b, s, i.uv, 0.0).rgb * 0.30;
   let q = (i.uv - 0.5) * vec2f(0.75, 1.0);
   c *= 1.0 - dot(q, q) * 0.42;
   c = film(c);

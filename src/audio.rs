@@ -1,7 +1,6 @@
 //! Sound made on the spot: weather, birds, crickets, and slow plucked music.
-//! Talks to PulseAudio/PipeWire through libpulse-simple, loaded when the game starts.
+//! Talks to PulseAudio/PipeWire through libpulse-simple, loaded when the game starts, or to a Mac's AudioToolbox.
 use crate::util::Rng;
-use std::ffi::{CString, c_char, c_int, c_void};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
@@ -20,15 +19,6 @@ pub struct Mix {
     pub stop: bool,
 }
 
-#[repr(C)]
-struct Spec {
-    format: c_int,
-    rate: u32,
-    channels: u8,
-}
-type New = unsafe extern "C" fn(*const c_char, *const c_char, c_int, *const c_char, *const c_char, *const Spec, *const c_void, *const c_void, *mut c_int) -> *mut c_void;
-type Write = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
-
 const RATE: f32 = 44100.0;
 
 pub fn start() -> Arc<Mutex<Mix>> {
@@ -42,30 +32,136 @@ pub fn start() -> Arc<Mutex<Mix>> {
     mix
 }
 
-fn play(mix: Arc<Mutex<Mix>>) -> Result<(), Box<dyn std::error::Error>> {
-    // SAFETY: the signatures match pulse/simple.h, and the library outlives every call.
-    unsafe {
-        let lib = libloading::Library::new("libpulse-simple.so.0")?;
-        let new: libloading::Symbol<New> = lib.get(b"pa_simple_new")?;
-        let write: libloading::Symbol<Write> = lib.get(b"pa_simple_write")?;
-        let spec = Spec { format: 5, rate: RATE as u32, channels: 2 }; // 32-bit float, little endian
-        let (app, name) = (CString::new("Warlords")?, CString::new("Game")?);
-        let mut err = 0;
-        let s = new(std::ptr::null(), app.as_ptr(), 1, std::ptr::null(), name.as_ptr(), &spec, std::ptr::null(), std::ptr::null(), &mut err);
-        if s.is_null() {
-            return Err(format!("could not reach the sound server ({err})").into());
+#[cfg(not(target_os = "macos"))]
+use pulse::play;
+#[cfg(target_os = "macos")]
+use mac::play;
+
+#[cfg(not(target_os = "macos"))]
+mod pulse {
+    use super::*;
+    use std::ffi::{CString, c_char, c_int, c_void};
+
+    #[repr(C)]
+    struct Spec {
+        format: c_int,
+        rate: u32,
+        channels: u8,
+    }
+    type New = unsafe extern "C" fn(*const c_char, *const c_char, c_int, *const c_char, *const c_char, *const Spec, *const c_void, *const c_void, *mut c_int) -> *mut c_void;
+    type Write = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
+
+    pub fn play(mix: Arc<Mutex<Mix>>) -> Result<(), Box<dyn std::error::Error>> {
+        // SAFETY: the signatures match pulse/simple.h, and the library outlives every call.
+        unsafe {
+            let lib = libloading::Library::new("libpulse-simple.so.0")?;
+            let new: libloading::Symbol<New> = lib.get(b"pa_simple_new")?;
+            let write: libloading::Symbol<Write> = lib.get(b"pa_simple_write")?;
+            let spec = Spec { format: 5, rate: RATE as u32, channels: 2 }; // 32-bit float, little endian
+            let (app, name) = (CString::new("Warlords")?, CString::new("Game")?);
+            let mut err = 0;
+            let s = new(std::ptr::null(), app.as_ptr(), 1, std::ptr::null(), name.as_ptr(), &spec, std::ptr::null(), std::ptr::null(), &mut err);
+            if s.is_null() {
+                return Err(format!("could not reach the sound server ({err})").into());
+            }
+            let mut syn = Synth::new();
+            let mut buf = vec![0f32; 1024 * 2];
+            loop {
+                let m = mix.lock().unwrap().clone();
+                if m.stop {
+                    return Ok(());
+                }
+                syn.fill(&m, &mut buf);
+                if write(s, buf.as_ptr().cast(), buf.len() * 4, &mut err) < 0 {
+                    return Err("the sound server went away".into());
+                }
+            }
         }
-        let mut syn = Synth::new();
-        let mut buf = vec![0f32; 1024 * 2];
-        loop {
-            let m = mix.lock().unwrap().clone();
-            if m.stop {
-                return Ok(());
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::*;
+    use std::ffi::c_void;
+
+    /// AudioStreamBasicDescription
+    #[repr(C)]
+    struct Format {
+        rate: f64,
+        id: u32,
+        flags: u32,
+        packet_bytes: u32,
+        packet_frames: u32,
+        frame_bytes: u32,
+        channels: u32,
+        bits: u32,
+        reserved: u32,
+    }
+    /// The start of an AudioQueueBuffer, which is all that is used here.
+    #[repr(C)]
+    struct Buffer {
+        room: u32,
+        data: *mut c_void,
+        used: u32,
+    }
+    type Queue = *mut c_void;
+    type Fill = unsafe extern "C" fn(*mut c_void, Queue, *mut Buffer);
+
+    #[link(name = "AudioToolbox", kind = "framework")]
+    unsafe extern "C" {
+        fn AudioQueueNewOutput(format: *const Format, fill: Fill, user: *mut c_void, run_loop: *const c_void, mode: *const c_void, flags: u32, out: *mut Queue) -> i32;
+        fn AudioQueueAllocateBuffer(q: Queue, bytes: u32, out: *mut *mut Buffer) -> i32;
+        fn AudioQueueEnqueueBuffer(q: Queue, b: *mut Buffer, packets: u32, desc: *const c_void) -> i32;
+        fn AudioQueueStart(q: Queue, at: *const c_void) -> i32;
+        fn AudioQueueDispose(q: Queue, now: u8) -> i32;
+    }
+
+    struct Player {
+        syn: Synth,
+        mix: Arc<Mutex<Mix>>,
+    }
+
+    /// Called by the system whenever a buffer has been played, one at a time.
+    unsafe extern "C" fn fill(user: *mut c_void, q: Queue, b: *mut Buffer) {
+        // SAFETY: `user` is the Player that outlives the queue, and the buffer has room for `room` bytes.
+        unsafe {
+            let p = &mut *user.cast::<Player>();
+            let Ok(m) = p.mix.lock().map(|m| m.clone()) else { return };
+            let out = std::slice::from_raw_parts_mut((*b).data.cast::<f32>(), (*b).room as usize / 4);
+            p.syn.fill(&m, out);
+            (*b).used = (*b).room;
+            AudioQueueEnqueueBuffer(q, b, 0, std::ptr::null());
+        }
+    }
+
+    pub fn play(mix: Arc<Mutex<Mix>>) -> Result<(), Box<dyn std::error::Error>> {
+        let ok = |what: &str, code: i32| if code == 0 { Ok(()) } else { Err(format!("{what} failed ({code})")) };
+        let p = Box::into_raw(Box::new(Player { syn: Synth::new(), mix: mix.clone() }));
+        // SAFETY: the declarations match AudioQueue.h. The player is freed only after the queue is gone.
+        unsafe {
+            // 32-bit float (1) and packed (8)
+            let f = Format { rate: RATE as f64, id: u32::from_be_bytes(*b"lpcm"), flags: 1 | 8, packet_bytes: 8, packet_frames: 1, frame_bytes: 8, channels: 2, bits: 32, reserved: 0 };
+            let mut q: Queue = std::ptr::null_mut();
+            let mut run = || -> Result<(), String> {
+                ok("opening the sound output", AudioQueueNewOutput(&f, fill, p.cast(), std::ptr::null(), std::ptr::null(), 0, &mut q))?;
+                for _ in 0..3 {
+                    let mut b = std::ptr::null_mut();
+                    ok("making a sound buffer", AudioQueueAllocateBuffer(q, 1024 * 8, &mut b))?;
+                    fill(p.cast(), q, b);
+                }
+                ok("starting the sound", AudioQueueStart(q, std::ptr::null()))?;
+                while !mix.lock().unwrap().stop {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Ok(())
+            };
+            let r = run();
+            if !q.is_null() {
+                AudioQueueDispose(q, 1);
             }
-            syn.fill(&m, &mut buf);
-            if write(s, buf.as_ptr().cast(), buf.len() * 4, &mut err) < 0 {
-                return Err("the sound server went away".into());
-            }
+            drop(Box::from_raw(p));
+            Ok(r?)
         }
     }
 }

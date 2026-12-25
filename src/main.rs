@@ -30,7 +30,11 @@ fn main() {
     let sim = game::Game::load().unwrap_or_else(|_| sim::Sim::new(seed, sim::Rivals::Neighbourly));
     let mut g = game::Game::new(sim);
     g.new_seed = seed;
-    g.scale = num("--scale", 1.1);
+    if let Ok(s) = std::fs::read_to_string(app::settings_path()) {
+        g.use_settings(&s);
+    }
+    g.scale = num("--scale", g.scale);
+    g.sharp = num("--sharp", g.sharp);
     if flag("--mute") {
         g.music = false;
         g.sound = false;
@@ -50,6 +54,7 @@ fn shots(seed: u32) {
     let (mut gpu, _) = gfx::Gpu::new(&inst, None);
     let mut g = game::Game::new(sim::Sim::new(seed, sim::Rivals::Contested));
     g.size = glam::vec2(w as f32, h as f32);
+    (gpu.sharp, gpu.light) = (num("--sharp", 1.0), std::env::args().any(|a| a == "--light"));
     let ctx = egui::Context::default();
     ui::setup(&ctx);
     for shot in list.split(';') {
@@ -61,7 +66,7 @@ fn shots(seed: u32) {
         let off = p[1].split_once(':').map(|(a, b)| glam::vec2(a.parse().unwrap(), b.parse().unwrap()));
         let v = if off.is_some() || f(1) < 0.0 { g.sim.villages.iter().position(|v| v.realm == 1).unwrap_or(0) } else { f(1) as usize };
         g.goal = gfx::scene::Camera { at: g.sim.villages[v].c + off.unwrap_or_default(), y: 0.0, yaw: f(3), dist: f(2), tilt: f(4) };
-        g.mode = if p[5] == "title" { game::Mode::Title } else { game::Mode::Play };
+        g.mode = if p[5] == "title" { game::Mode::Title } else if p[5] == "menu" { game::Mode::Menu } else { game::Mode::Play };
         g.help = p[5] == "help";
         g.sel = if p[5] == "village" { game::Sel::Village(v) } else { game::Sel::None };
         if p[5] == "person" {

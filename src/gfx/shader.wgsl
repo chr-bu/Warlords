@@ -13,7 +13,7 @@ struct Globals {
   grass2: vec4f,   // a: number of lights
   leaf1: vec4f, leaf2: vec4f, crop: vec4f, // crop a: how far the air has moved
   misc: vec4f,     // cascade radii xyz, precipitation kind (1 rain 2 snow)
-  screen: vec4f,   // w, h, grass radius, real sun height
+  screen: vec4f,   // w, h, lighter drawing, real sun height
   realms: array<vec4f, 5>,
   lights: array<Light, 32>,
 };
@@ -86,7 +86,7 @@ fn shade_at(p: vec3f, n: vec3f, px: vec2f) -> f32 {
   let a = h1(px) * 6.283;
   let rot = mat2x2f(cos(a), sin(a), -sin(a), cos(a));
   var s = 0.0;
-  let w = 1.3 / 3072.0;
+  let w = 1.3 / f32(textureDimensions(shadow).x);
   var o = array<vec2f, 6>(vec2f(0.2, 0.1), vec2f(-0.7, 0.4), vec2f(0.5, -0.8), vec2f(0.8, 0.6), vec2f(-0.3, -0.7), vec2f(-0.1, 0.95));
   for (var i = 0; i < 6; i++) { s += textureSampleCompareLevel(shadow, scmp, uv + rot * o[i] * w, c, q.z - 0.0004); }
   return mix(s / 6.0, 1.0, smoothstep(0.8, 0.95, d / g.misc.z));
@@ -457,6 +457,9 @@ const PLOT = 262144u;
   // Cells are fixed to the land, so nothing crawls when the view moves.
   let cell = floor(g.cam.xz / st) + vec2f(id.xy) - 256.0;
   let r1 = h1(cell + scale * 17.0); let r2 = h1(cell + 71.7); let r3 = h1(cell + 133.1);
+  // Lighter drawing leaves out more than half of the tufts and makes the rest a little wider.
+  let thin = g.screen.z > 0.5;
+  if (thin && h1(cell + 211.9) > 0.45) { return; }
   let q = (cell + vec2f(r1, r2)) * st;
   if (any(q < vec2f(2.0)) || any(q > vec2f(SIZE - 3.0))) { return; }
   let y = height(q);
@@ -492,7 +495,7 @@ const PLOT = 262144u;
     col = mix(col, col * vec3f(1.45, 1.12, 0.8), tall * r3 * 0.7) * (0.9 + 0.25 * r1);
   }
   let at = ring * PLOT + atomicAdd(&args[ring].count, 1u);
-  sown[at] = Tuft(p, h * fade, pack4x8unorm(vec4f(sqrt(clamp(col, vec3f(0.0), vec3f(1.0))), r1)), pack4x8snorm(vec4f(n, kind / 7.0)), pack2x16float(vec2f(gust, r3 * 6.283)), scale * mix(0.6, 1.0, fade));
+  sown[at] = Tuft(p, h * fade, pack4x8unorm(vec4f(sqrt(clamp(col, vec3f(0.0), vec3f(1.0))), r1)), pack4x8snorm(vec4f(n, kind / 7.0)), pack2x16float(vec2f(gust, r3 * 6.283)), scale * mix(0.6, 1.0, fade) * select(1.0, 1.4, thin && !flower));
 }
 
 struct GV { @builtin(position) pos: vec4f, @location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec3f };

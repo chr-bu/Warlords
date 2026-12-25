@@ -1,4 +1,4 @@
-//! Vulkan renderer (through wgpu): shadows, HDR scene with 4x MSAA, bloom, tone mapping.
+//! Renderer for Vulkan and, on a Mac, Metal (through wgpu): shadows, HDR scene with 4x MSAA, bloom, tone mapping.
 pub mod mesh;
 pub mod scene;
 
@@ -13,6 +13,7 @@ pub const OUT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const SHADOW: u32 = 3072;
+const SHADOW_LIGHT: u32 = 2048;
 const CHUNK: u32 = 64;
 const MIPS: usize = 6;
 /// Grass grows in four rings round the viewer, each twice as wide and half as dense as the last.
@@ -119,6 +120,9 @@ pub struct Gpu {
     pipes: Pipes,
     ubo: wgpu::Buffer,
     g0: wgpu::BindGroup,
+    l_shadow: wgpu::BindGroupLayout,
+    scmp: wgpu::Sampler,
+    shadow_size: u32,
     g_shadow: wgpu::BindGroup,
     g_cascade: wgpu::BindGroup,
     g_sow: wgpu::BindGroup,
@@ -143,10 +147,39 @@ pub struct Gpu {
     post_layout: wgpu::BindGroupLayout,
     samp: wgpu::Sampler,
     targets: Option<Targets>,
+    /// How much of the screen's width and height the scenery is drawn at. The interface is always drawn in full.
+    pub sharp: f32,
+    /// Thinner grass and coarser shadows, for small graphics chips.
+    pub light: bool,
+}
+
+/// The three shadow maps, and what the shaders need to read them.
+fn shadow_maps(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scmp: &wgpu::Sampler, size: u32) -> (Vec<wgpu::TextureView>, wgpu::BindGroup) {
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("shadows"),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 3 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let views = (0..3).map(|k| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: k, array_layer_count: Some(1), ..Default::default() })).collect();
+    let all = t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&all) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(scmp) },
+        ],
+    });
+    (views, group)
 }
 
 pub fn wgpu_instance() -> wgpu::Instance {
-    wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..Default::default() })
+    wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN }, ..Default::default() })
 }
 
 impl Gpu {
@@ -156,7 +189,7 @@ impl Gpu {
             compatible_surface: surface,
             force_fallback_adapter: false,
         }))
-        .expect("no Vulkan graphics card found");
+        .expect("no graphics card with Vulkan or Metal found");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: wgpu::Features::FLOAT32_FILTERABLE | wgpu::Features::INDIRECT_FIRST_INSTANCE,
             required_limits: wgpu::Limits { max_texture_dimension_2d: 8192, ..Default::default() },
@@ -228,10 +261,6 @@ impl Gpu {
         let up = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let height = tex(wgpu::TextureFormat::R32Float, up, N as u32, 1);
         let splat = tex(wgpu::TextureFormat::Rgba8Unorm, up, N as u32, 1);
-        let shadow = tex(DEPTH, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT, SHADOW, 3);
-        let shadow_views = (0..3)
-            .map(|k| shadow.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: k, array_layer_count: Some(1), ..Default::default() }))
-            .collect();
         let samp = device.create_sampler(&wgpu::SamplerDescriptor { mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let scmp = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -266,12 +295,7 @@ impl Gpu {
             layout: &l0,
             entries: &[res(0, ubo.as_entire_binding()), res(1, wgpu::BindingResource::TextureView(&hv)), res(2, wgpu::BindingResource::TextureView(&spv)), res(3, wgpu::BindingResource::Sampler(&samp))],
         });
-        let sv = shadow.create_view(&wgpu::TextureViewDescriptor { dimension: Some(d2a), ..Default::default() });
-        let g_shadow = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &l_shadow,
-            entries: &[res(0, wgpu::BindingResource::TextureView(&sv)), res(1, wgpu::BindingResource::Sampler(&scmp))],
-        });
+        let (shadow_views, g_shadow) = shadow_maps(&device, &l_shadow, &scmp, SHADOW);
         let g_cascade = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &l_casc,
@@ -360,6 +384,11 @@ impl Gpu {
         let water_v = buf(&[0; 24], wgpu::BufferUsages::VERTEX);
         let water_i = buf(&[0; 4], wgpu::BufferUsages::INDEX);
         let g = Gpu {
+            sharp: 1.0,
+            light: false,
+            shadow_size: SHADOW,
+            l_shadow,
+            scmp,
             device, queue, egui, pipes, ubo, g0, g_shadow, g_cascade, g_sow, g_tufts, tuft_n, shadow_views, height, splat, mesh_v, mesh_i, ranges, grid_v, grid_i, grid_lod,
             chunk_buf, bounds: vec![], water_v, water_i, water_n: 0, inst, puff, post_layout, samp, targets: None,
         };
@@ -505,10 +534,24 @@ impl Gpu {
         self.queue.write_buffer(&g.buf, 0, data);
     }
 
+    /// The size the scenery is drawn at on a screen of this size.
+    pub fn inner(&self, size: (u32, u32)) -> (u32, u32) {
+        let f = |v: u32| ((v as f32 * self.sharp.clamp(0.3, 1.0)).round() as u32).max(1);
+        (f(size.0), f(size.1))
+    }
+
     /// Draw a frame. `ui` is the finished interface: triangles, texture changes and scale.
     pub fn draw(&mut self, sc: &Scene, out: &wgpu::TextureView, size: (u32, u32), ui: Option<(Vec<egui::ClippedPrimitive>, egui::TexturesDelta, f32)>) {
-        self.resize(size.0, size.1);
-        self.queue.write_buffer(&self.ubo, 0, bytemuck::bytes_of(&sc.g));
+        let inner = self.inner(size);
+        self.resize(inner.0, inner.1);
+        let want = if self.light { SHADOW_LIGHT } else { SHADOW };
+        if self.shadow_size != want {
+            self.shadow_size = want;
+            (self.shadow_views, self.g_shadow) = shadow_maps(&self.device, &self.l_shadow, &self.scmp, want);
+        }
+        let mut globals = sc.g;
+        globals.screen.z = self.light as u8 as f32;
+        self.queue.write_buffer(&self.ubo, 0, bytemuck::bytes_of(&globals));
         // The picture first, then what can cast a shadow in each cascade, as (model, first, count).
         let mut all: Vec<Inst> = Vec::with_capacity(40000);
         let mut lists: [Vec<(usize, u32, u32)>; 4] = Default::default();
@@ -524,7 +567,7 @@ impl Gpu {
                 }
                 // No more detail than the pixels of this shadow map can show.
                 let r = sc.g.misc[k];
-                let as_ = match (if r < 45.0 { 0 } else if r < 100.0 { 1 } else { 2 }, M::ALL[m]) {
+                let as_ = match (if self.light && r >= 45.0 { 2 } else if r < 45.0 { 0 } else if r < 100.0 { 1 } else { 2 }, M::ALL[m]) {
                     (1, M::Oak) => M::OakFar,
                     (1, M::Birch) => M::BirchFar,
                     (2, M::Oak | M::OakFar) => M::OakTiny,

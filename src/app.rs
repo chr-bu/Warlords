@@ -37,12 +37,65 @@ struct App {
     frames: (u32, Instant),
     show_fps: bool,
     test: Option<f32>,
+    pace: Pace,
+    /// The settings as last written, or nothing if they should be left alone.
+    kept: Option<String>,
+}
+
+pub fn settings_path() -> std::path::PathBuf {
+    save_path().with_file_name("settings.txt")
+}
+
+/// Watches how smoothly the game runs and lowers the scenery's resolution when the graphics chip falls behind.
+struct Pace {
+    cut: f32, // how far below the chosen sharpness
+    time: f32,
+    busy: f32,
+    n: u32,
+    smooth: f32,   // seconds without trouble
+    patience: f32, // how many of those before trying a sharper picture again
+    raised: bool,
+}
+impl Pace {
+    const NEW: Pace = Pace { cut: 0.0, time: 0.0, busy: 0.0, n: 0, smooth: 0.0, patience: 30.0, raised: false };
+    /// One frame took `dt`, of which `busy` was spent on everything but waiting for the graphics chip. `ideal` is the
+    /// time between two pictures on this screen. Returns the sharpness to use.
+    fn frame(&mut self, dt: f32, busy: f32, ideal: f32, sharp: f32) -> f32 {
+        // Long gaps come from loading, saving or a hidden window.
+        if dt < 0.15 {
+            self.time += dt;
+            self.busy += busy;
+            self.n += 1;
+        }
+        if self.time > 1.5 {
+            let (mean, own) = (self.time / self.n as f32, self.busy / self.n as f32);
+            let ideal = ideal.max(1.0 / 60.0);
+            if mean > ideal * 1.25 && own < mean * 0.6 && sharp - self.cut > 0.45 {
+                self.cut += if mean > ideal * 1.8 { 0.15 } else { 0.05 };
+                if self.raised {
+                    self.patience = (self.patience * 2.0).min(600.0);
+                }
+                self.smooth = 0.0;
+                self.raised = false;
+            } else if mean < ideal * 1.08 {
+                self.smooth += self.time;
+                if self.smooth > self.patience && self.cut > 0.0 {
+                    self.cut = (self.cut - 0.05).max(0.0);
+                    self.smooth = 0.0;
+                    self.raised = true;
+                }
+            }
+            (self.time, self.busy, self.n) = (0.0, 0.0, 0);
+        }
+        (sharp - self.cut).max(sharp.min(0.4))
+    }
 }
 
 pub fn run(game: Game, windowed: bool, test: Option<f32>) {
     let el = EventLoop::new().expect("could not reach the desktop");
     el.set_control_flow(ControlFlow::Poll);
     let show_fps = std::env::args().any(|a| a == "--fps");
+    let kept = (test.is_none() && !std::env::args().any(|a| a == "--mute")).then(|| game.settings());
     let mut app = App {
         game,
         live: None,
@@ -57,6 +110,8 @@ pub fn run(game: Game, windowed: bool, test: Option<f32>) {
         frames: (0, Instant::now()),
         show_fps,
         test,
+        pace: Pace::NEW,
+        kept,
     };
     el.run_app(&mut app).expect("window loop");
     app.mix.lock().unwrap().stop = true;
@@ -161,19 +216,25 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            // On a Mac's trackpad two fingers move the land, or turn and tilt it with Shift or Option held.
+            WindowEvent::MouseWheel { delta: MouseScrollDelta::PixelDelta(p), .. } if MAC && !taken && g.mode == Mode::Play => {
+                let d = vec2(p.x as f32, p.y as f32);
+                if [KeyCode::ShiftLeft, KeyCode::ShiftRight, KeyCode::AltLeft, KeyCode::AltRight].iter().any(|k| self.keys.contains(k)) {
+                    g.goal.yaw -= d.x * 0.0020;
+                    g.goal.tilt += d.y * 0.0016;
+                } else if d != Vec2::ZERO {
+                    let k = g.cam.dist * 0.5 / g.size.y;
+                    g.pan(vec2(-d.x, d.y / g.cam.pitch().sin().max(0.35)) * k);
+                }
+            }
+            WindowEvent::PinchGesture { delta, .. } if !taken && delta.is_finite() && g.mode == Mode::Play => zoom(g, self.mouse, delta as f32 * 7.0),
+            WindowEvent::RotationGesture { delta, .. } if !taken && delta.is_finite() && g.mode == Mode::Play => g.goal.yaw += delta.to_radians(),
             WindowEvent::MouseWheel { delta, .. } if !taken && g.mode == Mode::Play => {
                 let y = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
                 };
-                let was = g.goal.dist;
-                g.goal.dist = (was * 0.86f32.powf(y)).clamp(5.0, 900.0);
-                // Zoom towards the pointer.
-                if y > 0.0 && !g.follow {
-                    if let Some(p) = g.ground_at(self.mouse) {
-                        g.goal.at = g.goal.at.lerp(p, 1.0 - g.goal.dist / was);
-                    }
-                }
+                zoom(g, self.mouse, y);
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(k) = event.physical_key else { return };
@@ -181,6 +242,16 @@ impl ApplicationHandler for App {
                     self.keys.remove(&k);
                     return;
                 }
+                // F5, F11 and F12 are awkward on a Mac, so Command does the same with S, F and P.
+                let command = MAC && (self.keys.contains(&KeyCode::SuperLeft) || self.keys.contains(&KeyCode::SuperRight));
+                let k = match k {
+                    KeyCode::KeyS if command => KeyCode::F5,
+                    KeyCode::KeyF if command => KeyCode::F11,
+                    KeyCode::KeyP if command => KeyCode::F12,
+                    KeyCode::SuperLeft | KeyCode::SuperRight => k,
+                    _ if command => return,
+                    _ => k,
+                };
                 if taken || event.repeat {
                     return;
                 }
@@ -241,6 +312,11 @@ impl ApplicationHandler for App {
 
     /// Let go of the window while the connection to the desktop is still open.
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        // Command-Q on a Mac comes straight here, without asking the window first.
+        if MAC && self.test.is_none() && self.game.mode != Mode::Title && self.game.since_save > 0.0 {
+            self.game.save(true);
+        }
+        self.keep_settings();
         self.live = None;
     }
 
@@ -252,9 +328,22 @@ impl ApplicationHandler for App {
 }
 
 impl App {
+    fn keep_settings(&mut self) {
+        let now = self.game.settings();
+        if self.kept.as_ref().is_some_and(|k| *k != now) {
+            let p = settings_path();
+            if let Err(e) = std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, &now)) {
+                eprintln!("could not keep the settings: {e}");
+            }
+            self.kept = Some(now);
+        }
+    }
     fn frame(&mut self, el: &ActiveEventLoop) {
         let dt = self.last.elapsed().as_secs_f32().min(0.25);
         self.last = Instant::now();
+        if self.game.mode == Mode::Title || self.game.mode == Mode::Play {
+            self.keep_settings();
+        }
         let g = &mut self.game;
         let l = self.live.as_mut().unwrap();
         g.size = vec2(l.config.width as f32, l.config.height as f32);
@@ -281,7 +370,8 @@ impl App {
         // Swapping in a new land may have happened inside the interface.
         prepare(g, &mut l.gpu, 0.0);
         let size = (l.config.width, l.config.height);
-        let sc = picture(g, size, dt);
+        (l.gpu.sharp, l.gpu.light) = (if g.ease { g.sharp_now } else { g.sharp }, g.light);
+        let sc = picture(g, l.gpu.inner(size), dt);
         hear(g, &self.mix);
         if self.snap {
             self.snap = false;
@@ -295,6 +385,12 @@ impl App {
                 Err(e) => g.say(format!("Could not save the picture: {e}")),
             }
         }
+        let busy = self.last.elapsed().as_secs_f32();
+        let ideal = l.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map_or(1.0 / 60.0, |r| 1000.0 / r.max(1000) as f32);
+        g.sharp_now = self.pace.frame(dt, busy, ideal, g.sharp);
+        if !g.ease {
+            (self.pace, g.sharp_now) = (Pace::NEW, g.sharp);
+        }
         match l.surface.get_current_texture() {
             Ok(t) => {
                 l.gpu.draw(&sc, &t.texture.create_view(&Default::default()), size, Some((jobs, out.textures_delta, ppp)));
@@ -305,7 +401,8 @@ impl App {
         }
         self.frames.0 += 1;
         if self.show_fps && self.frames.1.elapsed().as_secs_f32() > 2.0 {
-            println!("{}x{}: {:.0} frames per second", size.0, size.1, self.frames.0 as f32 / self.frames.1.elapsed().as_secs_f32());
+            let i = l.gpu.inner(size);
+            println!("{}x{}, scenery {}x{}: {:.0} frames per second", size.0, size.1, i.0, i.1, self.frames.0 as f32 / self.frames.1.elapsed().as_secs_f32());
             self.frames = (0, Instant::now());
         }
         if let Some(t) = &mut self.test {
@@ -316,6 +413,17 @@ impl App {
         }
         if g.quit {
             el.exit();
+        }
+    }
+}
+
+fn zoom(g: &mut Game, mouse: Vec2, y: f32) {
+    let was = g.goal.dist;
+    g.goal.dist = (was * 0.86f32.powf(y)).clamp(5.0, 900.0);
+    // Zoom towards the pointer.
+    if y > 0.0 && !g.follow {
+        if let Some(p) = g.ground_at(mouse) {
+            g.goal.at = g.goal.at.lerp(p, 1.0 - g.goal.dist / was);
         }
     }
 }
@@ -385,5 +493,41 @@ fn hear(g: &mut Game, mix: &Mutex<audio::Mix>) {
     m.winter = winter;
     if bell {
         m.bell = m.bell.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Run for a while on an imaginary graphics chip that needs `gpu` seconds for a full picture.
+    fn run(p: &mut Pace, seconds: f32, gpu: f32, own: f32) -> (f32, u32) {
+        let (mut t, mut sharp, mut changes) = (0.0, (1.0 - p.cut).max(0.4), 0);
+        while t < seconds {
+            // With vsync a late picture waits for the next turn, now and then.
+            let need = (gpu * sharp * sharp).max(own);
+            let dt = need.max(1.0 / 60.0);
+            let new = p.frame(dt, own, 1.0 / 60.0, 1.0);
+            changes += (new != sharp) as u32;
+            sharp = new;
+            t += dt;
+        }
+        (sharp, changes)
+    }
+
+    #[test]
+    fn a_slow_chip_gets_a_softer_picture_and_a_fast_one_does_not() {
+        assert_eq!(run(&mut Pace::NEW, 60.0, 0.010, 0.004), (1.0, 0));
+        let mut p = Pace::NEW;
+        let (s, _) = run(&mut p, 30.0, 0.040, 0.004);
+        assert!(s < 0.75 && s > 0.5, "{s}");
+        // It does not keep hunting up and down.
+        assert!(run(&mut p, 600.0, 0.040, 0.004).1 < 40);
+        // When the chip has cooled it gets sharp again.
+        assert_eq!(run(&mut p, 6000.0, 0.012, 0.004).0, 1.0);
+        // When the processor is what is slow, a softer picture would not help.
+        assert_eq!(run(&mut Pace::NEW, 60.0, 0.010, 0.040), (1.0, 0));
+        // However slow, there is a floor.
+        assert!(run(&mut Pace::NEW, 120.0, 0.140, 0.004).0 >= 0.4);
     }
 }

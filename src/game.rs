@@ -58,7 +58,16 @@ pub struct Game {
     pub sound: bool,
     pub scale: f32,
     pub seen: usize,
+    /// Scenery resolution as a share of the screen's, and what it has been lowered to for now.
+    pub sharp: f32,
+    pub sharp_now: f32,
+    /// Lower the resolution by itself when the game is slow.
+    pub ease: bool,
+    /// Thinner grass and coarser shadows.
+    pub light: bool,
 }
+
+pub const MAC: bool = cfg!(target_os = "macos");
 
 const MAGIC: &[u8; 8] = b"WARLRD02";
 const BEFORE_WILDLIFE: &[u8; 8] = b"WARLRD01";
@@ -105,7 +114,8 @@ impl Game {
         Game {
             sim, decor, goal: cam.clone(), cam, vp: Mat4::IDENTITY, eye: Vec3::ZERO, size: vec2(1.0, 1.0), sel: Sel::None, active, follow: false, speed: 1.0, paused: false,
             acc: 0.0, mode: Mode::Title, all_news: false, news: true, help: false, borders: true, ask: None, toast: None, ping: None, won_seen, fresh_land: true,
-            splat_age: 0.0, since_save: 0.0, new_seed: 0, new_rivals: Rivals::Neighbourly, mini: None, quit: false, music: true, sound: true, scale: 1.1, seen,
+            splat_age: 0.0, since_save: 0.0, new_seed: 0, new_rivals: Rivals::Neighbourly, mini: None, quit: false, music: true, sound: true, scale: if MAC { 1.0 } else { 1.1 }, seen,
+            sharp: if MAC { 0.7 } else { 1.0 }, sharp_now: 1.0, ease: MAC, light: MAC,
         }
     }
 
@@ -113,8 +123,31 @@ impl Game {
     pub fn enter(&mut self, sim: Sim) {
         let mut g = Game::new(sim);
         (g.music, g.sound, g.scale, g.size, g.news, g.borders) = (self.music, self.sound, self.scale, self.size, self.news, self.borders);
+        (g.sharp, g.sharp_now, g.ease, g.light) = (self.sharp, self.sharp_now, self.ease, self.light);
         g.mode = Mode::Play;
         *self = g;
+    }
+
+    /// The player's settings, one to a line. They are kept beside the save.
+    pub fn settings(&self) -> String {
+        format!("music {}\nsound {}\nborders {}\ntext {:.2}\nsharpness {:.2}\nease {}\nlight {}\n", self.music, self.sound, self.borders, self.scale, self.sharp, self.ease, self.light)
+    }
+    /// Anything missing or unreadable keeps the value it has.
+    pub fn use_settings(&mut self, s: &str) {
+        for (k, v) in s.lines().filter_map(|l| l.split_once(' ')) {
+            let yes = |b: &mut bool| *b = v.parse().unwrap_or(*b);
+            let num = |f: &mut f32, lo: f32, hi: f32| *f = v.parse().ok().filter(|x: &f32| x.is_finite()).map_or(*f, |x| x.clamp(lo, hi));
+            match k {
+                "music" => yes(&mut self.music),
+                "sound" => yes(&mut self.sound),
+                "borders" => yes(&mut self.borders),
+                "text" => num(&mut self.scale, 0.6, 2.5),
+                "sharpness" => num(&mut self.sharp, 0.4, 1.0),
+                "ease" => yes(&mut self.ease),
+                "light" => yes(&mut self.light),
+                _ => {}
+            }
+        }
     }
 
     pub fn save(&mut self, wait: bool) {
@@ -481,6 +514,20 @@ mod tests {
         assert!(decode(b"nonsense").is_err());
         assert!(decode(b"WARLRD01xx").is_err());
         assert!(decode(b"WARLRD02xx").is_err());
+    }
+
+    #[test]
+    fn settings_survive_and_bad_ones_are_ignored() {
+        let mut g = Game::new(Sim::new(7, Rivals::None));
+        (g.music, g.scale, g.sharp, g.ease, g.light) = (false, 1.3, 0.6, true, true);
+        let kept = g.settings();
+        let mut h = Game::new(Sim::new(7, Rivals::None));
+        h.use_settings(&kept);
+        assert_eq!(h.settings(), kept);
+        h.use_settings("sharpness NaN\ntext lots\nmusic\nnonsense 4\nlight maybe\n");
+        assert_eq!(h.settings(), kept);
+        h.use_settings("sharpness 9\n");
+        assert_eq!(h.sharp, 1.0);
     }
 
     /// Put a rival host in the player's first village, and let them sort it out.

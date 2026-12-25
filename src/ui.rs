@@ -53,24 +53,28 @@ fn link(ui: &mut egui::Ui, s: impl Into<String>) -> bool {
 }
 fn bar(ui: &mut egui::Ui, name: &str, v: f32, c: Color32) {
     ui.horizontal(|ui| {
-        ui.add_sized([64.0, 18.0], egui::Label::new(RichText::new(name).small().color(DIM)));
+        let (l, _) = ui.allocate_exact_size(vec2(56.0, 18.0), Sense::hover());
+        let font = egui::TextStyle::Small.resolve(ui.style());
+        ui.painter().text(l.left_center(), Align2::LEFT_CENTER, name, font, DIM);
         let (r, _) = ui.allocate_exact_size(vec2(200.0, 8.0), Sense::hover());
         ui.painter().rect_filled(r, 3.0, Color32::from_rgb(52, 42, 32));
         ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(200.0 * (v / 100.0).clamp(0.0, 1.0), 8.0)), 3.0, c);
     });
 }
 
-/// The part of the screen that holds the interface: 4:3 in the middle, so that nothing sits far out on a wide screen.
+/// The part of the screen that holds the interface: 3:2 in the middle, so that nothing sits far out on a wide screen.
+/// Laptop screens a touch wider than that are used in full.
 fn middle(ctx: &egui::Context) -> Rect {
     let r = ctx.content_rect();
-    Rect::from_center_size(r.center(), vec2(r.width().min(r.height() * 4.0 / 3.0), r.height()))
+    let w = if r.width() <= r.height() * 1.62 { r.width() } else { r.height() * 1.5 };
+    Rect::from_center_size(r.center(), vec2(w, r.height()))
 }
 /// How far in from the screen's sides, and how far down, the side panels start.
 fn sides(ctx: &egui::Context) -> Vec2 {
     let m = middle(ctx);
-    // With large text they go below the bar at the top instead of beside it.
-    let down = if m.width() < 1665.0 { 118.0 } else { 14.0 };
-    vec2(m.left() - ctx.content_rect().left() + 14.0, down)
+    // On small screens or with large text they go below the bar at the top instead of beside it.
+    let down = if m.width() < 1660.0 { 122.0 } else { 12.0 };
+    vec2(m.left() - ctx.content_rect().left() + 12.0, down)
 }
 
 pub fn draw(ctx: &egui::Context, g: &mut Game) {
@@ -151,9 +155,17 @@ fn labels(ctx: &egui::Context, g: &Game) {
     if let Some((c, t)) = g.ping {
         ring(c, 0.6 + (1.2 - t) * 2.5, GOLD.gamma_multiply(t / 1.2), 2.5);
     }
+    // Names that would slide in under a panel are left out.
+    let panels: Vec<Rect> = ctx.memory(|m| {
+        let ids = ["top", "card", "news", "mini", "captains"].map(egui::Id::new);
+        ids.into_iter().filter(|&i| m.areas().is_visible(&egui::LayerId::new(egui::Order::Middle, i))).filter_map(|i| m.area_rect(i)).collect()
+    });
     let tag = |at: Pos2, s: &str, size: f32, r: u8, a: f32| {
         let ga = p.layout_no_wrap(s.into(), FontId::proportional(size), INK.gamma_multiply(a));
         let rect = Rect::from_center_size(at, ga.size() + vec2(24.0, 5.0));
+        if panels.iter().any(|p| p.intersects(rect)) {
+            return;
+        }
         p.rect(rect, 4.0, PANEL.gamma_multiply(a * 0.85), Stroke::new(1.0_f32, EDGE.gamma_multiply(a)), StrokeKind::Inside);
         p.rect_filled(Rect::from_min_size(rect.min, vec2(6.0, rect.height())), 3.0, realm_col(r).gamma_multiply(a));
         p.galley(rect.min + vec2(15.0, 2.5), ga, INK);
@@ -177,11 +189,11 @@ fn labels(ctx: &egui::Context, g: &Game) {
 }
 
 fn top(ctx: &egui::Context, g: &mut Game) {
-    egui::Area::new("top".into()).anchor(Align2::CENTER_TOP, vec2(0.0, 10.0)).show(ctx, |ui| {
+    egui::Area::new("top".into()).anchor(Align2::CENTER_TOP, vec2(0.0, 12.0)).show(ctx, |ui| {
         frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.set_width(210.0);
+                    ui.set_width(170.0);
                     let h = g.sim.hour();
                     let part = match h as u32 { 0..=4 => "night", 5..=7 => "early morning", 8..=11 => "morning", 12..=16 => "afternoon", 17..=20 => "evening", _ => "night" };
                     ui.label(RichText::new(g.sim.date(g.sim.day)).size(23.0));
@@ -226,7 +238,7 @@ fn balance(ui: &mut egui::Ui, g: &Game) {
     let n = g.sim.villages.len();
     let need = (n * 2).div_ceil(3);
     let mine = g.sim.holdings(PLAYER);
-    let (r, resp) = ui.allocate_exact_size(vec2(230.0, 66.0), Sense::hover());
+    let (r, resp) = ui.allocate_exact_size(vec2(212.0, 66.0), Sense::hover());
     let p = ui.painter();
     let c = pos2(r.center().x, r.top() + 13.0);
     let t = (0.24 - 0.48 * mine as f32 / need as f32).max(-0.24);
@@ -806,7 +818,23 @@ fn minimap(ctx: &egui::Context, g: &mut Game) {
     });
 }
 
-const KEYS: &[(&str, &str)] = &[
+const KEYS: &[(&str, &str)] = if MAC { MAC_KEYS } else { PC_KEYS };
+const MAC_KEYS: &[(&str, &str)] = &[
+    ("Click", "Get to know a person, animal, house or village"),
+    ("Two-finger click", "Send the chosen captain there, or against a rival host"),
+    ("Two fingers, WASD", "Move over the land"),
+    ("Twist, Q, E", "Turn the view"),
+    ("Shift + two fingers", "Turn and tilt the view"),
+    ("Pinch", "Closer and further away"),
+    ("N, V", "Meet someone, see the wildlife"),
+    ("F", "Follow whoever is chosen"),
+    ("Tab", "Next captain"),
+    ("H", "Back to your first village"),
+    ("Space, 1, 2, 3", "Pause and speed"),
+    ("B, C", "Borders, chronicle"),
+    ("Cmd + S, F, P", "Save, full screen, take a picture"),
+];
+const PC_KEYS: &[(&str, &str)] = &[
     ("Left click", "Get to know a person, animal, house or village"),
     ("Right click", "Send the chosen captain there, or against a rival host"),
     ("Left drag, WASD", "Move over the land"),
@@ -916,6 +944,26 @@ fn menu(ctx: &egui::Context, g: &mut Game) {
                 ui.checkbox(&mut g.music, "Music");
                 ui.checkbox(&mut g.sound, "Sounds of the land");
                 ui.checkbox(&mut g.borders, "Borders when seen from high up");
+                ui.add_space(6.0);
+                let mut pc = (g.sharp * 100.0).round();
+                let now = if g.ease && g.sharp_now < g.sharp - 0.01 { format!(" (now {:.0}%)", g.sharp_now * 100.0) } else { String::new() };
+                ui.label(format!("Sharpness of the scenery: {pc:.0}%{now}"));
+                ui.spacing_mut().slider_width = 300.0;
+                ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_rgb(110, 92, 64);
+                if ui.add(egui::Slider::new(&mut pc, 40.0..=100.0).step_by(5.0).show_value(false)).changed() {
+                    g.sharp = pc / 100.0;
+                }
+                ui.checkbox(&mut g.ease, "Lower it by itself when slow");
+                ui.checkbox(&mut g.light, "Lighter grass and shadows");
+                ui.columns(2, |c| {
+                    if c[0].button("Smaller text").clicked() {
+                        g.scale = (g.scale - 0.1).max(0.6);
+                    }
+                    if c[1].button("Larger text").clicked() {
+                        g.scale = (g.scale + 0.1).min(2.5);
+                    }
+                });
+                ui.add_space(6.0);
                 if ui.button("Save and go to the title").clicked() {
                     g.save(true);
                     g.mode = Mode::Title;
@@ -1049,7 +1097,7 @@ mod tests {
         assert!(g.mode == Mode::Play);
     }
 
-    /// On a very wide screen everything stays in the middle 4:3 and nothing covers anything else.
+    /// On a very wide screen everything stays in the middle 3:2, on a laptop it uses the full width, and nothing covers anything else.
     #[test]
     fn panels_keep_to_the_middle_of_a_wide_screen() {
         let (ctx, mut g) = game();
@@ -1063,8 +1111,10 @@ mod tests {
                 h.id = g.sim.hosts.iter().map(|h| h.id).max().unwrap() + 1;
                 g.sim.hosts.push(h);
             }
-            for scale in [1.0, 1.1, 1.3, 1.6, 2.0] {
-                let size = vec2(5120.0, 1440.0) / scale;
+            let wide = [1.0, 1.1, 1.3, 1.6, 2.0].map(|k| (vec2(5120.0, 1440.0) / k, 1.5));
+            // MacBook Airs of 15 and 13 inches, below the notch, and one without.
+            let small = [vec2(1710.0, 1073.0), vec2(1470.0, 924.0), vec2(1440.0, 900.0)].map(|s| (s, s.x / s.y));
+            for (size, shape) in wide.into_iter().chain(small) {
                 for right in [false, true] {
                     g.ask = Some((0, glam::vec2(if right { size.x - 5.0 } else { 5.0 }, 400.0)));
                     for _ in 0..4 {
@@ -1072,13 +1122,14 @@ mod tests {
                         let _ = ctx.run(input, |c| draw(c, &mut g));
                     }
                     let at = |n: &'static str| ctx.memory(|m| m.area_rect(n)).unwrap_or_else(|| panic!("no {n}"));
-                    let (l, r) = (size.x * 0.5 - size.y * 2.0 / 3.0, size.x * 0.5 + size.y * 2.0 / 3.0);
+                    let (l, r) = (size.x * 0.5 - size.y * shape * 0.5, size.x * 0.5 + size.y * shape * 0.5);
                     for n in ["top", "card", "news", "mini", "captains", "ask"] {
                         let q = at(n);
-                        assert!(q.left() >= l - 1.0 && q.right() <= r + 1.0 && q.top() >= -1.0 && q.bottom() <= size.y + 1.0, "{n} at {q:?} leaves {l}..{r} at scale {scale}");
+                        assert!(q.left() >= l - 1.0 && q.right() <= r + 1.0 && q.top() >= -1.0 && q.bottom() <= size.y + 1.0, "{n} at {q:?} leaves {l}..{r} on {size:?}");
                     }
+                    assert!(at("card").left() < l + 14.0 && at("mini").right() > r - 14.0, "the sides are not used on {size:?}");
                     for (a, b) in [("top", "card"), ("top", "news"), ("card", "news"), ("news", "mini"), ("captains", "mini")] {
-                        assert!(!at(a).shrink(1.0).intersects(at(b)), "{a} {:?} covers {b} {:?} at scale {scale} with {captains}", at(a), at(b));
+                        assert!(!at(a).shrink(1.0).intersects(at(b)), "{a} {:?} covers {b} {:?} on {size:?} with {captains}", at(a), at(b));
                     }
                 }
             }
