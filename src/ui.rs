@@ -60,6 +60,19 @@ fn bar(ui: &mut egui::Ui, name: &str, v: f32, c: Color32) {
     });
 }
 
+/// The part of the screen that holds the interface: 4:3 in the middle, so that nothing sits far out on a wide screen.
+fn middle(ctx: &egui::Context) -> Rect {
+    let r = ctx.content_rect();
+    Rect::from_center_size(r.center(), vec2(r.width().min(r.height() * 4.0 / 3.0), r.height()))
+}
+/// How far in from the screen's sides, and how far down, the side panels start.
+fn sides(ctx: &egui::Context) -> Vec2 {
+    let m = middle(ctx);
+    // With large text they go below the bar at the top instead of beside it.
+    let down = if m.width() < 1665.0 { 118.0 } else { 14.0 };
+    vec2(m.left() - ctx.content_rect().left() + 14.0, down)
+}
+
 pub fn draw(ctx: &egui::Context, g: &mut Game) {
     match g.mode {
         Mode::Title => return title(ctx, g),
@@ -71,7 +84,8 @@ pub fn draw(ctx: &egui::Context, g: &mut Game) {
     card(ctx, g);
     captains(ctx, g);
     minimap(ctx, g);
-    if g.news {
+    // With very large text there is room for only one of the two side panels.
+    if g.news && (g.sel == Sel::None || middle(ctx).width() > 900.0) {
         chronicle(ctx, g);
     }
     ask(ctx, g);
@@ -237,7 +251,7 @@ fn card(ctx: &egui::Context, g: &mut Game) {
     }
     let mut next = None;
     let mut close = false;
-    egui::Area::new("card".into()).anchor(Align2::LEFT_TOP, vec2(14.0, 14.0)).show(ctx, |ui| {
+    egui::Area::new("card".into()).anchor(Align2::LEFT_TOP, sides(ctx)).show(ctx, |ui| {
         frame().show(ui, |ui| {
             ui.set_width(390.0);
             match g.sel {
@@ -456,47 +470,55 @@ fn captains(ctx: &egui::Context, g: &mut Game) {
     if l.is_empty() {
         return;
     }
-    egui::Area::new("captains".into()).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -12.0)).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            for h in &l {
-                let on = g.active == Some(h.id);
-                let f = if on { frame().stroke(Stroke::new(2.0_f32, GOLD)) } else { frame() };
-                f.show(ui, |ui| {
-                    ui.set_width(330.0);
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            let name = RichText::new(g.sim.p(h.captain).full()).size(21.0).color(if on { GOLD } else { INK });
-                            let r = ui.add(egui::Label::new(name).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if r.on_hover_text("Choose and find this captain").clicked() {
-                                g.active = Some(h.id);
-                                g.sel = Sel::Host(h.id);
-                                g.look_at(h.pos, 80.0);
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                let low = h.food < h.size() as f32 * 1.5;
-                                ui.label(RichText::new(format!("{} strong, {:.0} food", h.size(), h.food)).small().color(if low { Color32::from_rgb(226, 120, 86) } else { DIM }));
+    // As many side by side as fit left of the map, the rest in rows above; centred when there is room.
+    let (each, map) = (372.0, 340.0);
+    let m = middle(ctx);
+    let per = (((m.width() - 14.0 - map + 8.0) / each) as usize).max(1);
+    let row = l.len().min(per) as f32 * each - 8.0;
+    let x = (m.width() * 0.5 - map - row * 0.5).min(0.0);
+    egui::Area::new("captains".into()).anchor(Align2::CENTER_BOTTOM, vec2(x, -12.0)).show(ctx, |ui| {
+        for l in l.chunks(per) {
+            ui.horizontal(|ui| {
+                for h in l {
+                    let on = g.active == Some(h.id);
+                    let f = if on { frame().stroke(Stroke::new(2.0_f32, GOLD)) } else { frame() };
+                    f.show(ui, |ui| {
+                        ui.set_width(330.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                let name = RichText::new(g.sim.p(h.captain).full()).size(21.0).color(if on { GOLD } else { INK });
+                                let r = ui.add(egui::Label::new(name).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if r.on_hover_text("Choose and find this captain").clicked() {
+                                    g.active = Some(h.id);
+                                    g.sel = Sel::Host(h.id);
+                                    g.look_at(h.pos, 80.0);
+                                }
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    let low = h.food < h.size() as f32 * 1.5;
+                                    ui.label(RichText::new(format!("{} strong, {:.0} food", h.size(), h.food)).small().color(if low { Color32::from_rgb(226, 120, 86) } else { DIM }));
+                                });
+                            });
+                            ui.label(RichText::new(h.describe(&g.sim)).small());
+                            ui.horizontal(|ui| {
+                                for (p, n, t) in [
+                                    (Posture::Gentle, "Gentle", "Ask kindly and take little. Slow, and nobody gets hurt."),
+                                    (Posture::Firm, "Firm", "Lean on people. Quicker if you outnumber them, but they remember."),
+                                    (Posture::Fierce, "Fierce", "Take what you came for. People will fight back, and some will die."),
+                                ] {
+                                    if ui.selectable_label(h.posture == p, n).on_hover_text(t).clicked() {
+                                        g.sim.host_mut(h.id).unwrap().posture = p;
+                                        g.active = Some(h.id);
+                                    }
+                                }
+                                if !h.path.is_empty() && ui.button("Halt").clicked() {
+                                    g.give(h.id, Order::Hold);
+                                }
                             });
                         });
-                        ui.label(RichText::new(h.describe(&g.sim)).small());
-                        ui.horizontal(|ui| {
-                            for (p, n, t) in [
-                                (Posture::Gentle, "Gentle", "Ask kindly and take little. Slow, and nobody gets hurt."),
-                                (Posture::Firm, "Firm", "Lean on people. Quicker if you outnumber them, but they remember."),
-                                (Posture::Fierce, "Fierce", "Take what you came for. People will fight back, and some will die."),
-                            ] {
-                                if ui.selectable_label(h.posture == p, n).on_hover_text(t).clicked() {
-                                    g.sim.host_mut(h.id).unwrap().posture = p;
-                                    g.active = Some(h.id);
-                                }
-                            }
-                            if !h.path.is_empty() && ui.button("Halt").clicked() {
-                                g.give(h.id, Order::Hold);
-                            }
-                        });
                     });
-                });
-            }
-        });
+                }
+            });
+        }
     });
 }
 
@@ -509,7 +531,7 @@ fn ask(ctx: &egui::Context, g: &mut Game) {
     let vn = vil.name.clone();
     let guard = g.sim.defenders(v).ceil();
     let mut pick = None;
-    egui::Area::new("ask".into()).fixed_pos(pt(ctx, at)).constrain(true).order(egui::Order::Foreground).show(ctx, |ui| {
+    egui::Area::new("ask".into()).fixed_pos(pt(ctx, at)).constrain_to(middle(ctx)).order(egui::Order::Foreground).show(ctx, |ui| {
         frame().show(ui, |ui| {
             ui.set_width(300.0);
             ui.label(RichText::new(format!("Send {name} to {vn}")).size(21.0).color(GOLD));
@@ -545,7 +567,9 @@ fn ask(ctx: &egui::Context, g: &mut Game) {
 
 fn chronicle(ctx: &egui::Context, g: &mut Game) {
     let mut go = None;
-    egui::Area::new("news".into()).anchor(Align2::RIGHT_TOP, vec2(-14.0, 14.0)).show(ctx, |ui| {
+    let at = sides(ctx);
+    let tall = (middle(ctx).height() - at.y - 415.0).clamp(60.0, 330.0); // leaves room for the map
+    egui::Area::new("news".into()).anchor(Align2::RIGHT_TOP, vec2(-at.x, at.y)).show(ctx, |ui| {
         frame().show(ui, |ui| {
             ui.set_width(400.0);
             ui.horizontal(|ui| {
@@ -554,7 +578,7 @@ fn chronicle(ctx: &egui::Context, g: &mut Game) {
                     ui.checkbox(&mut g.all_news, "All realms");
                 });
             });
-            egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(tall).show(ui, |ui| {
                 ui.set_width(395.0);
                 for e in g.sim.events.iter().rev().filter(|e| g.all_news || e.realm == PLAYER).take(40) {
                     let c = match e.what {
@@ -615,7 +639,7 @@ fn minimap(ctx: &egui::Context, g: &mut Game) {
         g.mini = Some(ctx.load_texture("mini", im, egui::TextureOptions::LINEAR));
     }
     let tex = g.mini.as_ref().unwrap().id();
-    egui::Area::new("mini".into()).anchor(Align2::RIGHT_BOTTOM, vec2(-14.0, -12.0)).show(ctx, |ui| {
+    egui::Area::new("mini".into()).anchor(Align2::RIGHT_BOTTOM, vec2(-sides(ctx).x, -12.0)).show(ctx, |ui| {
         Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, EDGE)).corner_radius(6).inner_margin(Margin::same(6)).show(ui, |ui| {
             let (r, resp) = ui.allocate_exact_size(Vec2::splat(300.0), Sense::click_and_drag());
             let p = ui.painter_at(r);
@@ -848,5 +872,41 @@ mod tests {
         assert!(g.mode == Mode::Menu);
         click(&ctx, &mut g, "Back to the land");
         assert!(g.mode == Mode::Play);
+    }
+
+    /// On a very wide screen everything stays in the middle 4:3 and nothing covers anything else.
+    #[test]
+    fn panels_keep_to_the_middle_of_a_wide_screen() {
+        let (ctx, mut g) = game();
+        g.size = glam::vec2(5120.0, 1440.0);
+        g.update(0.01);
+        let first = g.sim.hosts.iter().find(|h| h.realm == PLAYER).unwrap().clone();
+        g.sel = Sel::Person(first.captain);
+        for captains in [1, 4] {
+            while g.sim.hosts.iter().filter(|h| h.realm == PLAYER).count() < captains {
+                let mut h = first.clone();
+                h.id = g.sim.hosts.iter().map(|h| h.id).max().unwrap() + 1;
+                g.sim.hosts.push(h);
+            }
+            for scale in [1.0, 1.1, 1.3, 1.6, 2.0] {
+                let size = vec2(5120.0, 1440.0) / scale;
+                for right in [false, true] {
+                    g.ask = Some((0, glam::vec2(if right { size.x - 5.0 } else { 5.0 }, 400.0)));
+                    for _ in 0..4 {
+                        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), ..Default::default() };
+                        let _ = ctx.run(input, |c| draw(c, &mut g));
+                    }
+                    let at = |n: &'static str| ctx.memory(|m| m.area_rect(n)).unwrap_or_else(|| panic!("no {n}"));
+                    let (l, r) = (size.x * 0.5 - size.y * 2.0 / 3.0, size.x * 0.5 + size.y * 2.0 / 3.0);
+                    for n in ["top", "card", "news", "mini", "captains", "ask"] {
+                        let q = at(n);
+                        assert!(q.left() >= l - 1.0 && q.right() <= r + 1.0 && q.top() >= -1.0 && q.bottom() <= size.y + 1.0, "{n} at {q:?} leaves {l}..{r} at scale {scale}");
+                    }
+                    for (a, b) in [("top", "card"), ("top", "news"), ("card", "news"), ("news", "mini"), ("captains", "mini")] {
+                        assert!(!at(a).shrink(1.0).intersects(at(b)), "{a} {:?} covers {b} {:?} at scale {scale} with {captains}", at(a), at(b));
+                    }
+                }
+            }
+        }
     }
 }
