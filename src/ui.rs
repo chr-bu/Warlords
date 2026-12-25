@@ -329,6 +329,9 @@ fn person(ui: &mut egui::Ui, g: &mut Game, id: Pid, next: &mut Option<Sel>) {
     ui.label(RichText::new(format!("{t} and {}", p.traits[1].word())).color(DIM));
     ui.add_space(4.0);
     ui.label(s.doing(id));
+    if let Some(m) = s.gear(id).filter(|_| p.dead.is_none()) {
+        ui.label(format!("Carries a {}.", m.spec().one));
+    }
     if p.dead.is_none() {
         ui.label(RichText::new(format!("“{}”", s.thought(id))).italics().color(Color32::from_rgb(214, 204, 178)));
         ui.add_space(4.0);
@@ -385,14 +388,14 @@ fn person(ui: &mut egui::Ui, g: &mut Game, id: Pid, next: &mut Option<Sel>) {
         });
     }
     let alive = p.dead.is_none();
-    let foe = p.host.and_then(|h| s.host(h)).filter(|h| h.realm != PLAYER).map(|h| (h.id, s.p(h.captain).name.clone(), h.size()));
+    let foe = p.host.and_then(|h| s.host(h)).filter(|h| h.realm != PLAYER).map(|h| (h.id, s.p(h.captain).name.clone(), arms(s, h)));
     if alive {
         ui.checkbox(&mut g.follow, "Follow with the camera");
     }
     if let (Some((f, n, k)), Some(a)) = (foe, g.active) {
-        if let Some((mine, ours)) = g.sim.host(a).map(|h| (g.sim.p(h.captain).name.clone(), h.size())) {
+        if let Some((mine, ours)) = g.sim.host(a).map(|h| (g.sim.p(h.captain).name.clone(), arms(&g.sim, h))) {
             let t = RichText::new(format!("Send {mine} to attack {n}'s host")).color(Color32::from_rgb(232, 122, 92));
-            if ui.button(t).on_hover_text(format!("{ours} of yours against {k} of theirs. Some may be hurt or killed.")).clicked() {
+            if ui.button(t).on_hover_text(format!("Yours: {ours}. Theirs: {k}. Some may be hurt or killed.")).clicked() {
                 g.give(a, Order::Attack(f));
             }
         }
@@ -425,6 +428,40 @@ fn village(ui: &mut egui::Ui, g: &mut Game, v: usize, next: &mut Option<Sel>) {
     ui.add_space(4.0);
     let days = vil.food / (n as f32 * 0.9 + 0.1);
     ui.label(format!("Food {:.0} (lasts {days:.0} days)   Timber {:.0}   Wares {:.0}", vil.food, vil.wood, vil.wares));
+    let t = s.town(v);
+    let made: Vec<String> = Make::ALL.iter().filter(|&&m| t.has(m) > 0).map(|&m| count(t.has(m) as usize, m)).collect();
+    if t.iron >= 1.0 || t.mine.is_some() || !made.is_empty() {
+        let mine = if t.mine.is_some() { " (from its own mine)" } else { "" };
+        ui.label(format!("Iron {:.0}{mine}{}{}", t.iron, if made.is_empty() { "" } else { "   At the smithy: " }, made.join(", ")));
+    }
+    if let Some(w) = &t.wall {
+        ui.label(match (w.whole(), w.gate < 1.0) {
+            (false, _) => format!("Walls {:.0} % built", w.share() * 100.0),
+            (_, true) => format!("Walled, with its gates {:.0} % whole", w.gate * 100.0),
+            _ => "Walled all round".into(),
+        });
+    }
+    let mut stop = false;
+    let mut guard = None;
+    if vil.realm == PLAYER {
+        if let Some(m) = t.order {
+            ui.horizontal(|ui| {
+                let wants = s.forge_wants(v).map_or(String::new(), |w| format!(", when there is {w}"));
+                ui.label(format!("The smith makes {}{wants}.", m.spec().many));
+                stop = ui.small_button("Stop").on_hover_text("Back to tools and household wares.").clicked();
+            });
+        }
+        let (text, tip) = if t.guard {
+            ("Stand down", "The gates open to everybody and the watch goes home. Walls stay where they are.")
+        } else if t.wall.is_some() {
+            ("Put the village on its guard", "The gates shut against hosts that come to force or fight, and a watch is set.")
+        } else {
+            ("Put the village on its guard", "They break stone and raise a wall with gates round their homes, which leaves fewer hands for other work. A host that comes to take the village must break the gates first.")
+        };
+        if ui.button(text).on_hover_text(tip).clicked() {
+            guard = Some(!t.guard);
+        }
+    }
     ui.add_space(4.0);
     ui.label(RichText::new("Whom they look to").color(DIM));
     for r in 0..REALMS {
@@ -448,7 +485,15 @@ fn village(ui: &mut egui::Ui, g: &mut Game, v: usize, next: &mut Option<Sel>) {
             });
         }
     });
-    if vil.realm == PLAYER {
+    let ours = vil.realm == PLAYER;
+    if stop {
+        g.sim.craft.towns[v].order = None;
+    }
+    if let Some(on) = guard {
+        g.sim.set_guard(v, on);
+    }
+    let s = &g.sim;
+    if ours {
         let (have, lim) = (s.captains(PLAYER), s.captain_limit(PLAYER));
         let r = ui.add_enabled(have < lim, egui::Button::new("Name a new captain")).on_disabled_hover_text("Every second village you win lets you name another captain.");
         if r.clicked() {
@@ -459,6 +504,16 @@ fn village(ui: &mut egui::Ui, g: &mut Game, v: usize, next: &mut Option<Sel>) {
             }
         }
     }
+}
+
+/// "1 sword", "4 swords"
+fn count(n: usize, m: Make) -> String {
+    format!("{n} {}", if n == 1 { m.spec().one } else { m.spec().many })
+}
+/// "14 people, 3 bows, 5 swords"
+fn arms(s: &Sim, h: &Host) -> String {
+    let l = Make::ALL.iter().map(|&m| (s.armed(h, m), m)).filter(|a| a.0 > 0).map(|(n, m)| format!(", {}", count(n, m)));
+    format!("{} people{}", h.size(), l.collect::<String>())
 }
 
 fn house(ui: &mut egui::Ui, g: &mut Game, b: u32, next: &mut Option<Sel>) {
@@ -474,7 +529,24 @@ fn house(ui: &mut egui::Ui, g: &mut Game, b: u32, next: &mut Option<Sel>) {
     let vil = &s.villages[h.village as usize];
     match h.kind {
         BKind::Barn => { ui.label(format!("{:.0} food put by.", vil.food)); }
-        BKind::Smithy => { ui.label(format!("{:.0} timber and {:.0} wares.", vil.wood, vil.wares)); }
+        BKind::Smithy => {
+            let t = s.town(h.village as usize);
+            ui.label(format!("{:.0} timber, {:.0} iron and {:.0} wares.", vil.wood, t.iron, vil.wares));
+            ui.label(match t.order {
+                Some(m) => match s.forge_wants(h.village as usize) {
+                    Some(w) => format!("Would be making {}, but there is no {w}.", m.spec().many),
+                    None => format!("Making {}.", m.spec().many),
+                },
+                None => "Making tools and household wares. A captain can ask for something else.".into(),
+            });
+            for m in Make::ALL.into_iter().filter(|&m| t.has(m) > 0) {
+                ui.label(format!("{} ready.", count(t.has(m) as usize, m)));
+            }
+        }
+        BKind::Mine => {
+            ui.label(format!("{:.0} iron at the smithy.", s.town(h.village as usize).iron));
+            ui.label("Traders carry iron on to villages that have none.");
+        }
         BKind::Hall => { ui.label("Where the village meets and the stories are kept."); }
         BKind::Mill => { ui.label("Turns when there is wind and grain."); }
         BKind::Jetty => { ui.label("The boats go out from here every morning."); }
@@ -583,7 +655,7 @@ fn host(ui: &mut egui::Ui, g: &mut Game, h: u32, next: &mut Option<Sel>) {
     let Some(host) = g.sim.host(h).cloned() else { return };
     ui.label(RichText::new(format!("{}'s host", g.sim.p(host.captain).name)).heading().color(GOLD));
     ui.label(host.describe(&g.sim));
-    ui.label(format!("{} people, {:.0} food", host.size(), host.food));
+    ui.label(format!("{}, {:.0} food", arms(&g.sim, &host), host.food));
     ui.separator();
     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
         ui.set_width(380.0);
@@ -594,7 +666,8 @@ fn host(ui: &mut egui::Ui, g: &mut Game, h: u32, next: &mut Option<Sel>) {
                     *next = Some(Sel::Person(p));
                 }
                 let role = if q.captain { "captain" } else { q.job.title() };
-                ui.label(RichText::new(format!("{role} from {}", g.sim.villages[q.village as usize].name)).small().color(DIM));
+                let with = g.sim.gear(p).map_or(String::new(), |m| format!(", with a {}", m.spec().one));
+                ui.label(RichText::new(format!("{role} from {}{with}", g.sim.villages[q.village as usize].name)).small().color(DIM));
             });
         }
     });
@@ -672,9 +745,11 @@ fn ask(ctx: &egui::Context, g: &mut Game) {
     let vil = &g.sim.villages[v];
     let own = vil.realm == PLAYER;
     let vn = vil.name.clone();
-    let guard = g.sim.defenders(v).ceil();
-    let foes: Vec<(u32, String, usize)> = g.sim.strangers(v, PLAYER).iter().map(|f| (f.id, g.sim.p(f.captain).name.clone(), f.size())).collect();
-    let ours = h.size();
+    let guard = g.sim.guard_might(v).ceil();
+    let shut = g.sim.town(v).shut();
+    let (smith, short) = (Make::suited(posture).spec(), g.sim.town(v).iron < Make::suited(posture).spec().iron);
+    let foes: Vec<(u32, String, String)> = g.sim.strangers(v, PLAYER).iter().map(|f| (f.id, g.sim.p(f.captain).name.clone(), arms(&g.sim, f))).collect();
+    let ours = arms(&g.sim, h);
     let mut attack = None;
     let mut pick = None;
     egui::Area::new("ask".into()).fixed_pos(pt(ctx, at)).constrain_to(middle(ctx)).order(egui::Order::Foreground).show(ctx, |ui| {
@@ -689,8 +764,8 @@ fn ask(ctx: &egui::Context, g: &mut Game) {
             if !own {
                 b(ui, "Win them over", Deed::WinOver, match posture {
                     Posture::Gentle => "Stay a while, talk and lend a hand until they choose you.".into(),
-                    Posture::Firm => format!("Press them to join. Needs more people than their {guard:.0} defenders."),
-                    Posture::Fierce => format!("Take the village by force against about {guard:.0} defenders."),
+                    Posture::Firm => format!("Press them to join. Your host must be stronger than their {guard:.0}{}.", if shut { ", walls included, or the gates stay shut" } else { "" }),
+                    Posture::Fierce => format!("Take the village by force against a strength of about {guard:.0}.{}", if shut { " The gates are shut and must be broken down first, under fire from the walls." } else { "" }),
                 });
             }
             b(ui, "Ask for followers", Deed::Muster, "More people join if you are less gentle, but the village sours.".into());
@@ -698,11 +773,16 @@ fn ask(ctx: &egui::Context, g: &mut Game) {
             b(ui, "Give food", Deed::Gift, "A gift goes a long way towards winning hearts.".into());
             b(ui, "Just visit", Deed::Visit, "Walk there and rest by the fire.".into());
             if own {
+                b(ui, "Put the smithy to work", Deed::Smithy, format!("A {} captain asks for {}{}{}", ["gentle", "firm", "fierce"][posture as usize], smith.many, match Make::suited(posture) {
+                    Make::Ploughs => ": richer harvests here.",
+                    Make::Bows => ": your people shoot before the lines meet.",
+                    Make::Swords => ": your people strike harder.",
+                }, if short { " There is no iron here yet; traders bring it from villages with a mine." } else { "" }));
                 b(ui, "Send everyone home", Deed::Settle, "The host breaks up and its people go back to their families.".into());
             }
             for (f, n, k) in &foes {
                 let t = RichText::new(format!("Attack {n}'s host")).color(Color32::from_rgb(232, 122, 92));
-                if ui.add_sized([300.0, 30.0], egui::Button::new(t)).on_hover_text(format!("{ours} of yours against {k} of theirs. Some may be hurt or killed.")).clicked() {
+                if ui.add_sized([300.0, 30.0], egui::Button::new(t)).on_hover_text(format!("Yours: {ours}. Theirs: {k}. Some may be hurt or killed.")).clicked() {
                     attack = Some(*f);
                 }
             }

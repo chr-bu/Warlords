@@ -71,7 +71,8 @@ pub struct Game {
 
 pub const MAC: bool = cfg!(target_os = "macos");
 
-const MAGIC: &[u8; 8] = b"WARLRD02";
+const MAGIC: &[u8; 8] = b"WARLRD03";
+const BEFORE_CRAFTS: &[u8; 8] = b"WARLRD02";
 const BEFORE_WILDLIFE: &[u8; 8] = b"WARLRD01";
 
 pub fn save_path() -> PathBuf {
@@ -85,22 +86,29 @@ pub fn encode(s: &Sim) -> Result<Vec<u8>, String> {
     Ok(v)
 }
 pub fn decode(b: &[u8]) -> Result<Sim, String> {
-    let old = b.starts_with(BEFORE_WILDLIFE);
-    if !old && !b.starts_with(MAGIC) {
-        return Err("this save is from another version of the game".into());
-    }
-    let mut s: Sim = if old {
-        // The same layout without the wildlife at the end: add an empty one, then fill it.
-        let mut v = b[8..].to_vec();
-        v.extend(postcard::to_stdvec(&Wild::default()).map_err(|e| e.to_string())?);
-        postcard::from_bytes(&v).map_err(|e| e.to_string())?
-    } else {
-        postcard::from_bytes(&b[8..]).map_err(|e| e.to_string())?
+    // Older saves have the same layout with the last parts missing: add those empty, then fill them.
+    let missing = match b.get(..8) {
+        Some(m) if m == MAGIC => 0,
+        Some(m) if m == BEFORE_CRAFTS => 1,
+        Some(m) if m == BEFORE_WILDLIFE => 2,
+        _ => return Err("this save is from another version of the game".into()),
     };
+    let mut v = b[8..].to_vec();
+    if missing > 1 {
+        v.extend(postcard::to_stdvec(&Wild::default()).map_err(|e| e.to_string())?);
+    }
+    if missing > 0 {
+        v.extend(postcard::to_stdvec(&Craft::default()).map_err(|e| e.to_string())?);
+    }
+    let mut s: Sim = postcard::from_bytes(&v).map_err(|e| e.to_string())?;
     if s.wild.animals.is_empty() {
         s.release_wild();
     }
+    if s.craft.towns.is_empty() {
+        s.open_mines();
+    }
     s.buildings_dirty = true;
+    s.craft.stale = true;
     Ok(s)
 }
 
@@ -489,10 +497,10 @@ mod tests {
     #[test]
     fn saves_from_before_the_wildlife_still_open() {
         let mut a = Sim::new(11, Rivals::None);
-        a.wild = Wild::default();
+        (a.wild, a.craft) = (Wild::default(), Craft::default());
         a.deer = (0..40).map(|k| { let p = a.villages[0].c + vec2(k as f32, 60.0); Beast { pos: p, prev: p, yaw: 0.0, goal: p, t: 0.0, owner: 0, shade: 0 } }).collect();
         let mut old = encode(&a).unwrap();
-        old.truncate(old.len() - postcard::to_stdvec(&Wild::default()).unwrap().len());
+        old.truncate(old.len() - postcard::to_stdvec(&Wild::default()).unwrap().len() - postcard::to_stdvec(&Craft::default()).unwrap().len());
         old[..8].copy_from_slice(BEFORE_WILDLIFE);
         let mut b = decode(&old).unwrap();
         assert_eq!(a.live, b.live);
@@ -517,6 +525,7 @@ mod tests {
         assert!(decode(b"nonsense").is_err());
         assert!(decode(b"WARLRD01xx").is_err());
         assert!(decode(b"WARLRD02xx").is_err());
+        assert!(decode(b"WARLRD03xx").is_err());
     }
 
     #[test]
@@ -589,6 +598,143 @@ mod tests {
         let (mut s, _, _) = meeting(Rivals::Neighbourly, Posture::Firm, 11, 11);
         run(&mut s, 32);
         assert!(told(&s, "lost patience"));
+    }
+
+    /// The player's first village, with walls all round and a host of the Red Thane's sent against it.
+    fn walled(posture: Posture, size: usize) -> (Sim, usize, u32) {
+        let mut s = Sim::new(7, Rivals::Neighbourly);
+        let v = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        s.set_guard(v, true);
+        s.finish_wall(v);
+        let (h, from) = s.hosts.iter().find(|h| h.realm == 2).map(|h| (h.id, s.p(h.captain).village as usize)).unwrap();
+        let more = size - s.host(h).unwrap().size();
+        s.muster(h, from, more);
+        s.host_mut(h).unwrap().food = 900.0;
+        s.host_mut(h).unwrap().posture = posture;
+        s.order(h, Order::Village(v as u16, Deed::WinOver));
+        (s, v, h)
+    }
+    fn until(s: &mut Sim, seconds: usize, w: &str) -> bool {
+        (0..seconds).any(|_| {
+            run(s, 1);
+            told(s, w)
+        })
+    }
+
+    #[test]
+    fn walls_leave_every_road_open() {
+        for seed in [7, 23] {
+            let mut s = Sim::new(seed, Rivals::None);
+            for v in 0..s.villages.len() {
+                let c = s.villages[v].c;
+                s.set_guard(v, true);
+                s.finish_wall(v);
+                let w = s.town(v).wall.clone().unwrap();
+                assert!(w.encloses(c) && w.whole());
+                assert!(w.gates().count() >= 1, "no gate in {}", s.villages[v].name);
+                let gaps = w.segs.iter().filter(|s| s.part == Part::Gap).count();
+                assert!(gaps * 3 < w.segs.len() * 2, "{gaps} gaps in {}", s.villages[v].name);
+                println!("{seed} {}: {} stretches, {} gates, {gaps} gaps", s.villages[v].name, w.segs.len(), w.gates().count());
+                for &o in &s.villages[v].near.clone() {
+                    let to = s.villages[o as usize].c;
+                    let path = s.world.path(&mut s.search, c, to, false).expect("shut in");
+                    // And the way out is not through the stone.
+                    assert!(path.iter().all(|p| w.segs.iter().all(|g| g.part != Part::Wall || (g.mid() - *p).length() > 0.6)));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_village_on_its_guard_raises_its_own_walls() {
+        let mut s = Sim::new(7, Rivals::None);
+        let v = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        s.set_guard(v, true);
+        let mut days = 0;
+        while !told(&s, "are finished") && days < 24 {
+            run(&mut s, 240);
+            days += 1;
+        }
+        println!("walls took {days} days; food {:.0}, wood {:.0}", s.villages[v].food, s.villages[v].wood);
+        assert!((3..24).contains(&days));
+        // The rest of life goes on, and the watch goes up.
+        assert!(s.villages[v].food > 0.0);
+        assert!((0..240).any(|_| {
+            run(&mut s, 1);
+            s.live.iter().any(|&p| s.p(p).task.kind == Kind::Guard)
+        }));
+        assert!(decode(&encode(&s).unwrap()).unwrap().town(v).shut());
+    }
+
+    #[test]
+    fn walls_turn_away_the_firm_and_let_in_the_gentle() {
+        let (mut s, v, h) = walled(Posture::Firm, 14);
+        assert!(until(&mut s, 900, "turned away"));
+        assert!(!s.town(v).wall.as_ref().unwrap().encloses(s.host(h).unwrap().pos));
+        let (mut s, v, h) = walled(Posture::Gentle, 14);
+        assert!((0..900).any(|_| {
+            run(&mut s, 1);
+            s.town(v).wall.as_ref().unwrap().encloses(s.host(h).unwrap().pos)
+        }));
+        assert!(!told(&s, "beating on"));
+    }
+
+    #[test]
+    fn the_fierce_must_break_the_gates_under_fire() {
+        let (mut s, v, h) = walled(Posture::Fierce, 30);
+        assert!(until(&mut s, 900, "beating on"));
+        let was = s.host(h).unwrap().size();
+        let mut flew = 0;
+        for _ in 0..60 * 20 {
+            s.tick();
+            flew = flew.max(s.craft.shots.len());
+            if told(&s, "given way") {
+                break;
+            }
+        }
+        println!("{was} came, {} left when the gates gave way", s.host(h).map_or(0, |h| h.size()));
+        assert!(flew > 0 && told(&s, "given way"));
+        assert!(until(&mut s, 60, "taken up arms"));
+        assert!(s.town(v).wall.as_ref().unwrap().gate <= 0.0);
+    }
+
+    #[test]
+    fn a_fierce_captain_puts_the_smith_to_swords_and_the_host_takes_them_up() {
+        let mut s = Sim::new(7, Rivals::None);
+        assert!(s.craft.towns.iter().filter(|t| t.mine.is_some()).count() >= 2);
+        let v = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        let h = s.hosts[0].id;
+        let bare = s.might(s.host(h).unwrap());
+        s.craft.towns[v].iron = 60.0;
+        s.villages[v].wood = 100.0;
+        s.host_mut(h).unwrap().posture = Posture::Fierce;
+        s.order(h, Order::Village(v as u16, Deed::Smithy));
+        for _ in 0..4 {
+            run(&mut s, 240);
+        }
+        let host = s.host(h).unwrap();
+        println!("{} swords for {} after four days", s.armed(host, Make::Swords), host.size());
+        assert!(s.armed(host, Make::Swords) >= 4 && s.might(host) > bare + 1.5);
+        assert_eq!(s.gear(host.captain), Some(Make::Swords));
+        // They go back on the rack when everybody goes home.
+        let n = s.armed(host, Make::Swords) + s.town(v).has(Make::Swords) as usize;
+        s.disband(h);
+        assert!(s.town(v).has(Make::Swords) as usize + s.craft.towns.iter().enumerate().filter(|t| t.0 != v).map(|t| t.1.has(Make::Swords) as usize).sum::<usize>() >= n.min(40));
+    }
+
+    #[test]
+    fn miners_dig_and_traders_spread_the_iron() {
+        let mut s = Sim::new(7, Rivals::None);
+        for t in &mut s.craft.towns {
+            t.iron = 0.0;
+        }
+        for _ in 0..6 {
+            run(&mut s, 240);
+        }
+        let of = |mine: bool| s.craft.towns.iter().filter(|t| t.mine.is_some() == mine).map(|t| t.iron).collect::<Vec<_>>();
+        println!("iron with a mine {:.0?}, without {:.0?}", of(true), of(false));
+        assert!(of(true).iter().all(|&i| i > 1.0));
+        assert!(of(false).iter().any(|&i| i > 1.0));
     }
 
     #[test]

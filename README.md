@@ -25,6 +25,12 @@ The menu (Esc) has the sharpness of the scenery, lighter grass and shadows, and 
 
 The game saves itself every five minutes and when you leave, to `~/.local/share/warlords/`, on Linux and Mac alike. Saves can be copied between them.
 
+## Smithies and walls
+
+Send a captain to one of your own villages and choose *Put the smithy to work*. A gentle captain gets ploughs (richer harvests), a firm one bows, a fierce one swords. Swords need iron, which comes from villages with a mine and travels with the traders. A host resting in its own village takes what is on the rack.
+
+*Put the village on its guard*, on the card of one of your villages, has its people raise a wall with gates. While it is on its guard, a host that comes by force must be stronger than the village, or break down the gates under fire.
+
 ## Checking changes
 
     cargo test --release
@@ -39,6 +45,7 @@ Add `--bench` to time each picture. `--shots` renders without a window: day, vil
 - `src/sim/people.rs`: what each person does from moment to moment
 - `src/sim/life.rs`: friendship, marriage, birth, death, moving house
 - `src/sim/hosts.rs`: captains, winning villages, stand-offs, skirmishes, rival lords
+- `src/sim/craft.rs`: ploughs, bows and swords, iron mines, missiles, walls and sieges. A new weapon is a row in `Make::spec`, a new missile a row in `Missile::spec`
 - `src/gfx/`: models, shaders and the renderer
 - `src/ui.rs`, `src/app.rs`, `src/game.rs`, `src/audio.rs`: interface, window, play, sound
 

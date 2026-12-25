@@ -336,6 +336,9 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         }
         let yaw = tr.size * 40.0;
         if tr.stump {
+            if tr.t > 1e9 {
+                continue; // cleared for building
+            }
             if q < far(260.0) {
                 b[M::Stump as usize].push(plain(p, yaw, Vec3::splat(tr.size), 30));
             }
@@ -417,6 +420,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             BKind::Well => M::Well,
             BKind::Jetty => M::Jetty,
             BKind::Stall => M::Stall,
+            BKind::Mine => M::Mine,
         };
         if bd.kind == BKind::Jetty {
             p.y = 0.0;
@@ -439,6 +443,20 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             i.c2 = realm;
             b[M::Pole as usize].push(i);
         }
+        if bd.kind == BKind::Smithy && near {
+            // What the smith has ready, on a rack beside the door.
+            let town = s.town(bd.village as usize);
+            let (n, bows) = (town.weapons().min(12), town.has(Make::Bows));
+            if n > 0 {
+                let mid = bd.p + bd.dir * 3.3 + vec2(bd.dir.y, -bd.dir.x) * -1.3;
+                b[M::Rack as usize].push(plain(ground(mid), yaw, Vec3::ONE, 41));
+                for k in 0..n {
+                    let q = mid + vec2(bd.dir.y, -bd.dir.x) * (k as f32 * 0.17 - 0.93);
+                    let m = if k < bows { M::RackBow } else { M::RackSword };
+                    b[m as usize].push(plain(vec3(q.x, s.world.h(mid), q.y), yaw, Vec3::ONE, 41));
+                }
+            }
+        }
         let side = bd.dir.perp();
         let chim = match bd.kind {
             BKind::Cottage => Some((-side * 1.35 - bd.dir * 0.75, 4.5, 1.0)),
@@ -458,6 +476,57 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         if near && night > 0.3 && bd.kind.is_home() && !bd.folk.is_empty() {
             let q = bd.door();
             lights.push(((p - focus).length(), [vec4(q.x, p.y + 1.6, q.y, 6.5), vec4(1.5, 0.75, 0.28, 0.0) * night]));
+        }
+    }
+    for (v, town) in s.villages.iter().zip(&s.craft.towns) {
+        let Some(wall) = &town.wall else { continue };
+        if !sees(ground(v.c), 75.0) || (ground(v.c) - eye).length() > 1300.0 {
+            continue;
+        }
+        if let Some(q) = town.pit.filter(|_| town.guard) {
+            b[M::Rubble as usize].push(plain(ground(q), q.x, Vec3::ONE, 41));
+        }
+        let realm = rgb(REALM_RGB[v.realm as usize]);
+        let n = wall.segs.len();
+        let shut = town.shut() && s.ticks < town.siege + 200 && town.siege > 0;
+        for (i, g) in wall.segs.iter().enumerate() {
+            let before = &wall.segs[(i + n - 1) % n];
+            let d = g.dir();
+            let (yaw, len) = (d.x.atan2(d.y), (g.b - g.a).length());
+            let (pa, pb) = (ground(g.a), ground(g.b));
+            let up = |k: f32| 0.12 + 0.88 * k;
+            // Something solid stands wherever two stretches meet, and hides the step between them.
+            let made = g.built.max(before.built);
+            if made > 0.0 {
+                let gate = g.part == Part::Gate || before.part == Part::Gate;
+                let m = if gate || i % 6 == 0 { M::Tower } else { M::Pier };
+                b[m as usize].push(plain(pa, yaw, vec3(1.0, up(made), 1.0), 41));
+                if g.part == Part::Gate && g.built >= 1.0 {
+                    let mut f = plain(pa + Vec3::Y * 4.6, -2.034, Vec3::splat(0.55), 41);
+                    f.c2 = realm;
+                    b[M::Pole as usize].push(f);
+                }
+            }
+            if g.part == Part::Gap || g.built <= 0.0 {
+                continue;
+            }
+            let low = (pa.y + pb.y) * 0.5;
+            let at = vec3(g.mid().x, low, g.mid().y);
+            if g.part == Part::Wall {
+                b[M::Wall as usize].push(plain(at, yaw, vec3(1.0, up(g.built), len), 41));
+                continue;
+            }
+            if g.built >= 1.0 {
+                b[M::Gate as usize].push(plain(at, yaw, vec3(1.0, 1.0, len), 41));
+                if wall.gate > 0.0 {
+                    let wide = (len * 0.5 - 1.2) / 1.56;
+                    for e in [-1.0f32, 1.0] {
+                        let q = g.mid() + d * e * (len * 0.5 - 1.2);
+                        let turned = if e < 0.0 { 0.0 } else { std::f32::consts::PI } - e * if shut { 0.0 } else { 1.75 };
+                        b[M::Leaf as usize].push(plain(vec3(q.x, low, q.y), yaw + turned, vec3(1.0, 1.0, wide), 41));
+                    }
+                }
+            }
         }
     }
     for v in &s.villages {
@@ -677,6 +746,15 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             puffs.push([q.x, q.y, q.z, 5.0, 1.0, p.x * 0.7, 1.0, *age]);
         }
     }
+    for q in &s.craft.shots {
+        let m = q.kind.spec();
+        let d = q.to - q.from;
+        let k = ((q.t + x.alpha * DT) * m.speed / d.length().max(0.1)).min(1.0);
+        let at = q.from.lerp(q.to, k);
+        let y = lerp(w.h(q.from) + q.up, w.h(q.to) + 0.8, k) + k * (1.0 - k) * 4.0 * d.length() * m.arc * 0.5;
+        let (m, size) = match q.kind { Missile::Arrow => (M::Arrow, 1.0), Missile::Stone => (M::Rock, 0.2) };
+        b[m as usize].push(plain(vec3(at.x, y, at.y), d.x.atan2(d.y), Vec3::splat(size), 41));
+    }
     for (from, to, u) in &d.arrows {
         // It flies in a shallow arc and stands in the ground for a moment.
         let k = u.min(1.0);
@@ -735,6 +813,13 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         let v = (p.pos - p.prev).length() / DT;
         d.walk[id as usize] += v * dt * 4.6;
         let mut at = vec3(pos.x, s.world.stand(pos), pos.y);
+        if p.task.kind == Kind::Guard && p.task.doing && p.host.is_none() {
+            // Up on the towers beside the gate.
+            if let Some(g) = s.town(p.village as usize).wall.as_ref().and_then(|w| w.segs.get(p.task.r as usize)) {
+                let q = if id % 2 == 0 { g.b } else { g.a } + Vec2::from_angle(id as f32 * 2.4) * 0.65;
+                at = vec3(q.x, ground(if id % 2 == 0 { g.b } else { g.a }).y + 5.0, q.y);
+            }
+        }
         let q = (at - eye).length();
         if q > far(620.0) || !sees(at, 1.5) {
             continue;
@@ -758,8 +843,10 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             }
         } else {
             match p.task.kind {
+                _ if host.is_some_and(|h| h.siege && h.members.iter().take(6).any(|&m| m == id)) => 8,
+                Kind::Guard if s.ticks < s.town(p.village as usize).siege + 100 && s.town(p.village as usize).siege > 0 => 14,
                 Kind::Sow | Kind::Tend | Kind::Harvest | Kind::Herbs => 3,
-                Kind::Chop | Kind::Smith | Kind::Build => 4,
+                Kind::Chop | Kind::Smith | Kind::Build | Kind::Dig | Kind::Quarry | Kind::Raise => 4,
                 Kind::Mend if p.job != Job::Child => 4,
                 Kind::Fish | Kind::Angle => 6,
                 Kind::Hunt => 14,
@@ -797,11 +884,11 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         };
         if p.afloat {
             let bob = (t * 1.1 + id as f32).sin() * 0.05;
-            let mut bt = plain(vec3(at.x, bob - 0.02, at.z), p.yaw, Vec3::ONE, 41);
+            let mut bt = plain(vec3(at.x, bob + 0.04, at.z), p.yaw, Vec3::ONE, 41);
             bt.ph = 0.0;
             b[M::Boat as usize].push(bt);
-            at.y = bob - 0.02;
-            i.p.y = at.y - if an == 6 { 0.0 } else { 0.02 };
+            at.y = bob + 0.04;
+            i.p.y = at.y + if an == 6 { 0.12 } else { 0.14 };
         }
         if mounted && an == 13 {
             let mut h = plain(at, p.yaw, Vec3::splat(size), if walking { 21 } else { 20 });
@@ -839,12 +926,20 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
                 add(M::Cape, realm);
                 add(M::Helmet, realm);
                 add(M::Banner, realm);
+                if s.gear(id) == Some(Make::Swords) {
+                    add(M::Sword, realm);
+                }
             } else {
                 if id % 2 == 0 {
                     add(M::Helmet, realm);
                 }
-                add(M::Spear, realm);
-                add(M::Shield, realm);
+                match s.gear(id) {
+                    Some(Make::Bows) => add(M::Bow, realm),
+                    g => {
+                        add(if g == Some(Make::Swords) { M::Sword } else { M::Spear }, realm);
+                        add(M::Shield, realm);
+                    }
+                }
             }
             continue;
         }
@@ -857,19 +952,22 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             add(M::Hood, if p.job == Job::Keeper { [90, 84, 110, 255] } else { [104, 128, 96, 255] });
         }
         match p.task.kind {
+            Kind::Sow if p.task.doing && id % 9 < s.town(p.village as usize).has(Make::Ploughs) as u32 => add(M::Plough, under),
             Kind::Sow | Kind::Tend | Kind::Harvest => add(M::Hoe, under),
+            Kind::Dig | Kind::Quarry => add(M::Pick, under),
+            Kind::Guard => add(if s.town(p.village as usize).has(Make::Bows) > 0 { M::Bow } else { M::Spear }, under),
             Kind::Chop => add(M::Axe, under),
             Kind::Fish | Kind::Angle => add(M::Rod, under),
             Kind::Herd => add(M::Crook, under),
             Kind::Hunt | Kind::Fetch => add(M::Bow, under),
-            Kind::Smith | Kind::Build | Kind::Mend if p.job != Job::Child => add(M::Hammer, under),
+            Kind::Smith | Kind::Build | Kind::Raise | Kind::Mend if p.job != Job::Child => add(M::Hammer, under),
             _ => {}
         }
         match p.carry {
             Item::Sheaf => add(M::Sheaf, under),
             Item::Log => add(M::LogLoad, under),
             Item::FishBasket => add(M::Basket, under),
-            Item::Sack | Item::Game | Item::SmallGame | Item::Boar | Item::Pelt => add(M::Sack, under),
+            Item::Sack | Item::Game | Item::SmallGame | Item::Boar | Item::Pelt | Item::Ore | Item::Stone => add(M::Sack, under),
             Item::Cart => {
                 let mut j = i;
                 j.an = 0;

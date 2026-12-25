@@ -19,7 +19,7 @@ impl Sim {
 
     pub fn wanted_job(&self, v: usize) -> Job {
         let vil = &self.villages[v];
-        let mut have = [0f32; 13];
+        let mut have = [0f32; 14];
         let mut n = 1.0;
         for &p in &vil.folk {
             let p = self.p(p);
@@ -29,8 +29,10 @@ impl Sim {
             }
         }
         let coast = if vil.jetty.is_some() { 0.14 } else { 0.0 };
+        let mine = if self.town(v).mine.is_some() { 0.06 } else { 0.0 };
         let want = [
-            (Job::Farmer, 0.40 - coast * 0.5),
+            (Job::Farmer, 0.40 - coast * 0.5 - mine * 0.5),
+            (Job::Miner, mine),
             (Job::Fisher, coast),
             (Job::Woodcutter, 0.11),
             (Job::Shepherd, 0.07),
@@ -86,7 +88,7 @@ impl Sim {
         true
     }
 
-    fn go(&mut self, id: Pid, kind: Kind, to: Vec2, dur: f32, r: u32) {
+    pub(super) fn go(&mut self, id: Pid, kind: Kind, to: Vec2, dur: f32, r: u32) {
         if self.p(id).inside {
             let d = self.buildings[self.p(id).home as usize].door();
             let p = self.pm(id);
@@ -104,7 +106,7 @@ impl Sim {
         }
     }
 
-    fn around(&mut self, c: Vec2, r0: f32, r1: f32) -> Vec2 {
+    pub(super) fn around(&mut self, c: Vec2, r0: f32, r1: f32) -> Vec2 {
         for _ in 0..12 {
             let p = c + Vec2::from_angle(self.rng.f() * 6.283) * self.rng.range(r0, r1);
             if self.world.walkable(p) {
@@ -407,9 +409,12 @@ impl Sim {
             }
             Kind::Haul => {
                 let it = std::mem::replace(&mut self.pm(id).carry, Item::None);
+                let richer = self.harvest(v);
                 let vil = &mut self.villages[v];
                 match it {
-                    Item::Sheaf => vil.food += 5.5 * gain,
+                    Item::Sheaf => vil.food += 5.5 * gain * richer,
+                    Item::Ore => self.craft.towns[v].iron = (self.craft.towns[v].iron + 1.5 * gain).min(120.0),
+                    Item::Stone => self.craft.towns[v].stone += 5.0 * gain,
                     Item::FishBasket => vil.food += 4.0 * gain,
                     Item::Game => vil.food += 13.0,
                     Item::Boar => vil.food += 15.0,
@@ -422,12 +427,16 @@ impl Sim {
                 p.skill = (p.skill + 0.002).min(1.0);
             }
             Kind::Smith => {
+                let busy = self.forge(id, v, gain);
                 let vil = &mut self.villages[v];
-                if vil.wood >= 1.0 && vil.wares < 90.0 {
+                if !busy && vil.wood >= 1.0 && vil.wares < 90.0 {
                     vil.wood -= 0.6;
                     vil.wares += 0.8 * gain;
                 }
             }
+            Kind::Dig => self.pm(id).carry = Item::Ore,
+            Kind::Quarry => self.pm(id).carry = Item::Stone,
+            Kind::Raise => self.wall_done(id, v, r as usize, gain),
             Kind::Mill => {
                 if self.villages[v].food > 20.0 {
                     self.villages[v].food += 0.9 * gain;
@@ -504,6 +513,7 @@ impl Sim {
             self.villages[a].food += n;
             what = "tools and wool";
         }
+        let what = if self.trade_iron(a, b) > 1.5 { "iron" } else { what };
         // Trade slowly spreads goodwill for the trader's lord.
         let realm = self.villages[a].realm as usize;
         if realm > 0 {
@@ -545,7 +555,9 @@ impl Sim {
             bed = bed.max(22.6);
         }
         if p.carry != Item::None && p.carry != Item::Cart {
-            let to = match self.building(v, if p.carry == Item::Log { BKind::Smithy } else { BKind::Barn }) {
+            let site = if p.carry == Item::Stone { self.wall_site(v) } else { None };
+            let to = match self.building(v, if matches!(p.carry, Item::Log | Item::Ore) { BKind::Smithy } else { BKind::Barn }) {
+                _ if site.is_some() => site.unwrap(),
                 Some(b) => self.buildings[b as usize].door(),
                 None => c,
             };
@@ -658,6 +670,31 @@ impl Sim {
         let c = self.villages[v].c;
         let me = self.p(id).pos;
         let door = |s: &Self, k: BKind| s.building(v, k).map(|b| s.buildings[b as usize].door()).unwrap_or(c);
+        if self.town(v).guard {
+            // A few keep watch once there are walls to do it from, and one in four helps to raise them.
+            let (job, w) = (self.p(id).job, self.town(v).wall.as_ref());
+            let gates: Vec<usize> = w.filter(|w| w.whole()).map_or(vec![], |w| w.gates().collect());
+            if !gates.is_empty() {
+                // One at every gate, a different neighbour each day.
+                let able: Vec<Pid> = self.villages[v].folk.iter().copied().filter(|&p| {
+                    let p = self.p(p);
+                    p.host.is_none() && p.health > 60.0 && !matches!(p.job, Job::Child | Job::Elder | Job::Keeper)
+                }).collect();
+                let turn = able.iter().position(|&p| p == id).map(|k| (k + day as usize * gates.len()) % able.len());
+                if let Some(&g) = turn.and_then(|k| gates.get(k)) {
+                    return self.stand_guard(id, v, g, 45.0);
+                }
+            }
+            let spare = match job {
+                Job::Builder => id % 2 == 0 || !self.villages[v].buildings.iter().any(|&b| self.buildings[b as usize].built < 1.0),
+                Job::Farmer => id % 3 == 0 && season != Season::Autumn || season == Season::Winter,
+                Job::Woodcutter | Job::Hunter | Job::Miller => id % 3 == 0,
+                _ => false,
+            };
+            if spare && self.wall_work(id, v) {
+                return;
+            }
+        }
         match self.p(id).job {
             Job::Farmer => {
                 let fs = self.villages[v].fields.clone();
@@ -735,6 +772,19 @@ impl Sim {
                 let to = self.around(to, 0.2, 1.8);
                 self.go(id, Kind::Smith, to, 18.0, 0)
             }
+            Job::Miner => match self.town(v).mine {
+                Some(_) if self.town(v).iron >= 120.0 => self.leisure(id, v, 12.0),
+                Some(b) => {
+                    let to = self.buildings[b as usize].door();
+                    let to = self.around(to, 0.2, 1.6);
+                    self.go(id, Kind::Dig, to, 14.0, 0)
+                }
+                None => {
+                    let j = self.wanted_job(v);
+                    self.set_job(id, j);
+                    self.leisure(id, v, 12.0)
+                }
+            },
             Job::Miller => {
                 let to = door(self, BKind::Mill);
                 let to = self.around(to, 0.2, 1.8);
@@ -915,6 +965,8 @@ impl Sim {
                 Item::Boar => "Bringing home a wild boar.".into(),
                 Item::SmallGame => "Bringing home something for the pot.".into(),
                 Item::Pelt => "Bringing home a wolfskin.".into(),
+                Item::Ore => "Carrying ore to the smithy.".into(),
+                Item::Stone => "Hauling stone for the wall.".into(),
                 _ => "Carrying a sheaf to the barn.".into(),
             },
             (Kind::Chop, true) => "Off to the woods with an axe.".into(),
@@ -944,7 +996,17 @@ impl Sim {
                 let a = self.wild.get(r).map_or("wildlife", |a| a.sp.spec().many);
                 if going { format!("Going to look at the {a}.") } else { format!("Watching the {a}.") }
             }
-            (Kind::Smith, _) => "Working at the anvil.".into(),
+            (Kind::Smith, _) => match self.town(p.village as usize).order.filter(|_| self.forge_wants(p.village as usize).is_none()) {
+                Some(m) => format!("Making {} at the smithy.", m.spec().many),
+                None => "Working at the anvil.".into(),
+            },
+            (Kind::Dig, true) => "Walking up to the mine.".into(),
+            (Kind::Dig, _) => "Digging for iron.".into(),
+            (Kind::Quarry, true) => "Off to break stone for the wall.".into(),
+            (Kind::Quarry, _) => "Breaking stone for the wall.".into(),
+            (Kind::Raise, _) => "Laying stone on the village wall.".into(),
+            (Kind::Guard, true) => "Hurrying to the gate.".into(),
+            (Kind::Guard, _) => "Keeping watch from the wall.".into(),
             (Kind::Mill, _) => "Grinding flour.".into(),
             (Kind::Build, _) => "Raising a new house.".into(),
             (Kind::Mend, _) if p.job == Job::Child => format!("Helping {} at work.", nm(r.saturating_sub(1))),

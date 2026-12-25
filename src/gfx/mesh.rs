@@ -61,7 +61,8 @@ models!(
     Stump, Cottage, Longhouse, Tall, Hall, Smithy, Barn, Mill, Sails, Well, Jetty, Stall, Scaffold, Bridge, Bonfire,
     Grave, Fence, Tent, Bench, Crop, Stook, Rock, Pole,
     OakTiny, BirchTiny, Bush,
-    Hind, Boar, Fox, Wolf, Bear, Hare, Hen, Duck, Heron, Eagle, Gull, Fish, Seal, Dolphin, Whale, Arrow
+    Hind, Boar, Fox, Wolf, Bear, Hare, Hen, Duck, Heron, Eagle, Gull, Fish, Seal, Dolphin, Whale, Arrow,
+    Sword, Pick, Plough, Rack, RackBow, RackSword, Mine, Rubble, Wall, Pier, Tower, Gate, Leaf
 );
 
 #[derive(Default)]
@@ -601,25 +602,36 @@ pub fn build(m: M) -> B {
             b.on(BODY, C2).bx(vec3(0.12, 0.72, 0.85), vec3(0.15, 0.12, 0.13), NAT);
         }
         M::Boat => {
+            // A closed hull: outside down to the keel, inside down to a floor that rides above the waterline (y = 0).
+            const FLOOR: f32 = 0.13;
             b.on(BODY, OWN);
-            let ring = [(-1.55f32, 0.12f32, 0.36f32), (-1.0, 0.44, 0.24), (0.0, 0.56, 0.2), (0.9, 0.42, 0.26), (1.65, 0.03, 0.46)];
+            let ring = [(-1.55f32, 0.16f32, 0.5f32), (-1.0, 0.46, 0.4), (0.0, 0.58, 0.36), (0.9, 0.44, 0.42), (1.65, 0.0, 0.62)];
+            let keel = |(z, w, _): (f32, f32, f32), s: f32| vec3(s * w * 0.55, -0.18, z * 0.9);
+            let rim = |(z, w, y): (f32, f32, f32), s: f32| vec3(s * w, y, z);
+            let inner = |r: (f32, f32, f32), s: f32| rim(r, s) * vec3(0.92, 1.0, 0.97);
+            let floor = |r: (f32, f32, f32), s: f32| keel(r, s).lerp(rim(r, s), (FLOOR + 0.18) / (r.2 + 0.18)) * vec3(0.95, 1.0, 0.98);
             for w in ring.windows(2) {
-                let ((z0, w0, y0), (z1, w1, y1)) = (w[0], w[1]);
+                let (p, q) = (w[0], w[1]);
                 for s in [-1.0f32, 1.0] {
-                    let q = [vec3(s * w0 * 0.55, -0.18, z0 * 0.9), vec3(s * w1 * 0.55, -0.18, z1 * 0.9), vec3(s * w1, y1, z1), vec3(s * w0, y0, z0)];
-                    let mut r = q;
-                    if s > 0.0 { r.reverse(); }
-                    b.poly(&r, [138, 94, 58]);
-                    let mut r = q.map(|p| p * vec3(0.93, 1.0, 0.97));
-                    if s < 0.0 { r.reverse(); }
-                    b.poly(&r, [104, 72, 46]);
+                    for (f, c) in [
+                        ([keel(p, s), keel(q, s), rim(q, s), rim(p, s)], [138, 94, 58]),
+                        ([rim(p, s), rim(q, s), inner(q, s), inner(p, s)], [168, 122, 80]),
+                        ([inner(p, s), inner(q, s), floor(q, s), floor(p, s)], [104, 72, 46]),
+                    ] {
+                        let mut f = f;
+                        if s > 0.0 { f.reverse(); }
+                        b.poly(&f, c);
+                    }
                 }
-                b.poly(&[vec3(-w0 * 0.6, -0.1, z0 * 0.9), vec3(w0 * 0.6, -0.1, z0 * 0.9), vec3(w1 * 0.6, -0.1, z1 * 0.9), vec3(-w1 * 0.6, -0.1, z1 * 0.9)].map(|p| p).iter().rev().copied().collect::<Vec<_>>(), shade(WOOD, 0.8));
+                b.poly(&[floor(p, -1.0), floor(p, 1.0), floor(q, 1.0), floor(q, -1.0)], shade(WOOD, 0.8));
             }
+            let stern = ring[0];
+            b.poly(&[keel(stern, 1.0), keel(stern, -1.0), rim(stern, -1.0), rim(stern, 1.0)], [126, 86, 54]);
+            b.poly(&[floor(stern, -1.0), floor(stern, 1.0), rim(stern, 1.0), rim(stern, -1.0)], [104, 72, 46]);
             for z in [-0.55f32, 0.35] {
-                b.bx(vec3(0.0, 0.12, z), vec3(0.46, 0.025, 0.1), WOOD);
+                b.bx(vec3(0.0, 0.27, z), vec3(0.47, 0.025, 0.1), WOOD);
             }
-            b.blob(vec3(0.0, 0.05, 0.95), vec3(0.26, 0.14, 0.3), 0.15, 1, 4, [120, 124, 110], [170, 172, 150]);
+            b.blob(vec3(0.0, 0.2, 0.95), vec3(0.24, 0.13, 0.28), 0.15, 1, 4, [120, 124, 110], [170, 172, 150]);
         }
         M::Horse => {
             b.quadruped(vec3(0.27, 0.32, 0.68), 0.92, 0.055, C1, WHITE, 0.0, 0.17, vec3(0.0, 0.52, 0.28), [92, 66, 46]);
@@ -716,6 +728,125 @@ pub fn build(m: M) -> B {
             b.fin(&[vec3(0.0, 0.07, z + 0.1), vec3(0.0, 0.09 + h, z - 0.05), vec3(0.0, 0.06, z - 0.07)], shade(NAT, 0.85));
             if !whale {
                 b.tube(vec3(0.0, -0.02, 0.46), vec3(0.0, -0.03, 0.57), 0.035, 0.018, 6, NAT, NAT);
+            }
+        }
+        M::Sword => {
+            let (h, t) = (vec3(-0.24, 0.5, 0.06), vec3(-0.24, 0.16, 0.66));
+            let d = (t - h).normalize();
+            b.on(ARM_R, OWN).tube(h - d * 0.14, h, 0.018, 0.018, 5, DARK, DARK);
+            b.tube(h, t, 0.03, 0.012, 4, [196, 202, 210], WHITE);
+            b.bx(h, vec3(0.085, 0.016, 0.02), STRAW);
+        }
+        M::Pick => {
+            b.on(ARM_R, OWN).tube(vec3(-0.22, 0.51, -0.1), vec3(-0.22, 0.51, 0.5), 0.018, 0.016, 5, WOOD, WOOD);
+            b.tube(vec3(-0.22, 0.51, 0.48), vec3(-0.22, 0.73, 0.4), 0.026, 0.006, 5, IRON, IRON);
+            b.tube(vec3(-0.22, 0.51, 0.48), vec3(-0.22, 0.29, 0.4), 0.026, 0.006, 5, IRON, IRON);
+        }
+        M::Plough => {
+            b.on(BODY, OWN).tube(vec3(0.0, 0.3, 0.55), vec3(0.0, 0.42, 1.9), 0.045, 0.035, 5, WOOD, WOOD);
+            for s in [-1.0f32, 1.0] {
+                b.tube(vec3(0.0, 0.22, 0.7), vec3(s * 0.2, 0.74, 0.22), 0.026, 0.022, 5, WOOD, WOOD);
+            }
+            b.tube(vec3(0.0, 0.34, 0.75), vec3(0.0, -0.08, 0.98), 0.07, 0.02, 4, IRON, IRON);
+        }
+        M::Rack => {
+            b.on(BODY, OWN);
+            for s in [-1.0f32, 1.0] {
+                b.bx(vec3(s * 1.05, 0.55, 0.0), vec3(0.05, 0.55, 0.05), DARK);
+                b.bx(vec3(s * 1.05, 0.04, 0.0), vec3(0.06, 0.04, 0.3), DARK);
+            }
+            b.bx(vec3(0.0, 0.88, 0.0), vec3(1.1, 0.04, 0.04), WOOD);
+            b.bx(vec3(0.0, 0.2, 0.1), vec3(1.1, 0.03, 0.1), WOOD);
+        }
+        M::RackBow => {
+            for s in [-1.0f32, 1.0] {
+                b.on(BODY, OWN).tube(vec3(0.0, 0.8, 0.16), vec3(0.0, 0.8 + s * 0.52, 0.0), 0.02, 0.008, 4, [150, 104, 62], WOOD);
+            }
+        }
+        M::RackSword => {
+            b.on(BODY, OWN).tube(vec3(0.0, 0.96, 0.08), vec3(0.0, 0.24, 0.12), 0.036, 0.012, 4, [196, 202, 210], WHITE);
+            b.tube(vec3(0.0, 0.96, 0.08), vec3(0.0, 1.12, 0.07), 0.02, 0.022, 5, DARK, DARK);
+            b.bx(vec3(0.0, 0.96, 0.08), vec3(0.1, 0.018, 0.022), STRAW);
+        }
+        M::Mine => {
+            // Timbered mouth in a shoulder of rock, with a barrow run and a heap of ore.
+            b.on(BODY, OWN);
+            for (k, (x, y, z, r)) in [(-2.1f32, 0.9f32, -0.3f32, 1.5f32), (2.1, 0.8, -0.4, 1.5), (0.0, 2.9, -1.0, 1.7), (-1.3, 2.4, -1.5, 1.5), (1.4, 2.3, -1.4, 1.6), (0.0, 1.4, -2.4, 2.2)].into_iter().enumerate() {
+                b.blob(vec3(x, y, z), vec3(r, r * 0.86, r * 0.9), 0.2, 2, k as u32 + 3, [96, 92, 88], [160, 154, 144]);
+            }
+            b.bx(vec3(0.0, 1.0, 0.72), vec3(0.95, 1.05, 0.05), [16, 13, 12]);
+            for s in [-1.0f32, 1.0] {
+                b.bx(vec3(s * 1.0, 1.05, 0.95), vec3(0.14, 1.1, 0.16), WOOD);
+                b.bx(vec3(s * 1.0, 1.0, 1.55), vec3(0.12, 1.02, 0.12), shade(WOOD, 0.9));
+                b.bx(vec3(s * 0.32, 0.03, 2.4), vec3(0.04, 0.04, 1.7), DARK);
+            }
+            b.bx(vec3(0.0, 2.2, 0.95), vec3(1.3, 0.14, 0.18), WOOD);
+            b.bx(vec3(0.0, 2.08, 1.55), vec3(1.2, 0.11, 0.14), shade(WOOD, 0.9));
+            for z in [1.6f32, 2.4, 3.2, 4.0] {
+                b.bx(vec3(0.0, 0.0, z), vec3(0.5, 0.03, 0.07), WOOD);
+            }
+            b.bx(vec3(0.0, 0.42, 3.3), vec3(0.36, 0.24, 0.5), shade(WOOD, 0.8));
+            b.blob(vec3(0.0, 0.64, 3.3), vec3(0.34, 0.2, 0.46), 0.3, 1, 8, [92, 62, 50], [150, 98, 74]);
+            b.blob(vec3(1.9, 0.1, 2.3), vec3(0.8, 0.55, 0.7), 0.3, 1, 9, [92, 62, 50], [150, 98, 74]);
+        }
+        M::Rubble => {
+            b.on(BODY, OWN);
+            for (k, (x, z, r)) in [(0.0f32, 0.0f32, 1.0f32), (1.3, 0.5, 0.65), (-1.2, 0.7, 0.75), (0.4, 1.4, 0.45), (-0.5, -1.2, 0.8)].into_iter().enumerate() {
+                b.blob(vec3(x, r * 0.3, z), vec3(r, r * 0.8, r * 0.9), 0.25, 1, k as u32 + 20, [112, 108, 100], [180, 174, 160]);
+            }
+            for (x, y, z) in [(2.3f32, 0.2f32, -0.6f32), (2.3, 0.2, 0.1), (2.3, 0.6, -0.3), (2.9, 0.2, -0.3)] {
+                b.bx(vec3(x, y, z), vec3(0.28, 0.2, 0.3), [172, 166, 152]);
+            }
+        }
+        M::Wall => {
+            // One long along z, outside towards +x; stretched to its length and to how far it is built.
+            b.on(BODY, OWN).bx(vec3(0.0, -1.1, 0.0), vec3(0.72, 1.5, 0.5), shade(STONE, 0.82));
+            b.bx(vec3(0.0, 1.6, 0.0), vec3(0.58, 1.3, 0.5), [150, 146, 136]);
+            b.bx(vec3(0.42, 3.2, 0.0), vec3(0.16, 0.35, 0.5), [150, 146, 136]);
+            for z in [-0.36f32, -0.12, 0.12, 0.36] {
+                b.bx(vec3(0.42, 3.75, z), vec3(0.16, 0.24, 0.07), [164, 160, 149]);
+            }
+            for (k, y) in [0.75f32, 1.25, 1.75, 2.25, 2.6].into_iter().enumerate() {
+                for j in 0..3 {
+                    let r = hash2(k as i32, j, 5);
+                    let z = (j as f32 + 0.2 + r * 0.6) / 3.0 - 0.5;
+                    let c = shade(STONE, 0.86 + r * 0.34);
+                    for s in [-1.0f32, 1.0] {
+                        b.bx(vec3(s * 0.58, y, z), vec3(0.025, 0.14, 0.05 + r * 0.03), c);
+                    }
+                }
+            }
+        }
+        M::Pier => {
+            b.on(BODY, OWN).tube(vec3(0.0, -2.6, 0.0), vec3(0.0, 3.6, 0.0), 0.95, 0.8, 8, shade(STONE, 0.8), [160, 156, 145]);
+        }
+        M::Tower => {
+            b.on(BODY, OWN).tube(vec3(0.0, -2.6, 0.0), vec3(0.0, 0.5, 0.0), 1.5, 1.4, 12, shade(STONE, 0.75), shade(STONE, 0.9));
+            b.tube(vec3(0.0, 0.5, 0.0), vec3(0.0, 4.6, 0.0), 1.3, 1.22, 12, shade(STONE, 0.95), [160, 156, 145]);
+            b.tube(vec3(0.0, 4.6, 0.0), vec3(0.0, 5.0, 0.0), 1.22, 1.5, 12, [146, 142, 132], [146, 142, 132]);
+            for k in 0..8 {
+                let a = k as f32 * 0.7854;
+                b.boxr(vec3(a.cos() * 1.38, 5.32, a.sin() * 1.38), vec3(0.13, 0.36, 0.3), Mat3::from_rotation_y(-a), [164, 160, 149]);
+            }
+            for k in 0..3 {
+                let a = k as f32 * 2.0944 + 0.4;
+                b.boxr(vec3(a.cos() * 1.24, 2.9, a.sin() * 1.24), vec3(0.05, 0.42, 0.07), Mat3::from_rotation_y(-a), [30, 27, 25]);
+            }
+        }
+        M::Gate => {
+            // The arch over the way through; its towers and doors are models of their own.
+            b.on(BODY, OWN).bx(vec3(0.0, 3.75, 0.0), vec3(0.62, 0.55, 0.5), [150, 146, 136]);
+            for s in [-1.0f32, 1.0] {
+                b.boxr(vec3(0.0, 3.05, s * 0.21), vec3(0.6, 0.3, 0.1), Mat3::from_rotation_x(s * 0.1), shade(STONE, 0.95));
+            }
+            for z in [-0.3f32, 0.0, 0.3] {
+                b.bx(vec3(0.42, 4.5, z), vec3(0.16, 0.26, 0.07), [164, 160, 149]);
+            }
+        }
+        M::Leaf => {
+            b.on(BODY, OWN).bx(vec3(0.0, 1.5, 0.78), vec3(0.07, 1.5, 0.78), [122, 84, 54]);
+            for y in [0.5f32, 1.5, 2.5] {
+                b.bx(vec3(0.0, y, 0.78), vec3(0.1, 0.07, 0.76), [66, 66, 70]);
             }
         }
         M::Arrow => {

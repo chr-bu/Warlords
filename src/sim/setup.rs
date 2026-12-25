@@ -25,6 +25,7 @@ impl Sim {
             won: false,
             dawn: 0,
             wild: Wild::default(),
+            craft: Craft::default(),
             search: Search::default(),
             crowd: vec![],
             startled: vec![],
@@ -38,6 +39,7 @@ impl Sim {
         let cs: Vec<Vec2> = s.villages.iter().map(|v| v.c).collect();
         s.world.plant_forests(&cs);
         s.world.build_nav();
+        s.open_mines();
         for v in 0..s.villages.len() {
             s.populate(v);
         }
@@ -146,6 +148,7 @@ impl Sim {
         self.buildings.push(Building { kind, village: v as u16, p, dir, built, folk: vec![], hue });
         self.villages[v].buildings.push(id);
         self.buildings_dirty = true;
+        self.craft.stale = true;
         id
     }
 

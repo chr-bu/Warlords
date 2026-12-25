@@ -181,7 +181,7 @@ impl World {
         }
         h.max(0.0).max(self.river_at(p))
     }
-    fn near_river(&self, p: Vec2) -> bool {
+    pub fn near_river(&self, p: Vec2) -> bool {
         [vec2(5., 0.), vec2(-5., 0.), vec2(0., 5.), vec2(0., -5.)]
             .iter()
             .any(|o| self.river_at(p + *o) > -900.0)
@@ -516,6 +516,13 @@ impl World {
             }
         }
         best.1
+    }
+    /// Clear the trees around a place for good.
+    pub fn fell(&mut self, p: Vec2, r: f32) {
+        for (i, t) in self.trees.iter_mut().enumerate().filter(|(_, t)| (t.p - p).length_squared() < r * r) {
+            (t.stump, t.t) = (true, f32::MAX);
+            self.dirty_trees.push(i as u32);
+        }
     }
     pub fn regrow(&mut self, day: f32) {
         for i in 0..self.trees.len() {

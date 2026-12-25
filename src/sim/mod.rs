@@ -1,4 +1,5 @@
 //! The living part of the game. Everyone here is a persistent individual.
+pub mod craft;
 pub mod hosts;
 pub mod life;
 pub mod names;
@@ -26,7 +27,7 @@ pub type Pid = u32;
 pub enum Season { Spring, Summer, Autumn, Winter }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum Job { Child, Farmer, Woodcutter, Fisher, Shepherd, Hunter, Smith, Miller, Builder, Trader, Keeper, Healer, Elder }
+pub enum Job { Child, Farmer, Woodcutter, Fisher, Shepherd, Hunter, Smith, Miller, Builder, Trader, Keeper, Healer, Elder, Miner }
 
 impl Job {
     pub fn title(self) -> &'static str {
@@ -44,6 +45,7 @@ impl Job {
             Job::Keeper => "keeper of the hall",
             Job::Healer => "healer",
             Job::Elder => "elder",
+            Job::Miner => "miner",
         }
     }
 }
@@ -62,11 +64,11 @@ impl Trait {
 pub enum Kind {
     Idle, Sleep, Eat, Rest, Sow, Tend, Harvest, Haul, Chop, Fish, Boat, Herd, Hunt, Smith, Mill, Build, Mend,
     Trade, TradeHome, Keep, Herbs, Talk, Stroll, Sit, Play, Tale, Visit, Feast, Mourn, March, Fight, Limp, Move,
-    Fetch, Watch, Feed, Angle, // new kinds go last, so that older saves still load
+    Fetch, Watch, Feed, Angle, Dig, Quarry, Raise, Guard, // new kinds go last, so that older saves still load
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum Item { None, Sheaf, Log, FishBasket, Sack, Game, Herbs, Cart, SmallGame, Boar, Pelt }
+pub enum Item { None, Sheaf, Log, FishBasket, Sack, Game, Herbs, Cart, SmallGame, Boar, Pelt, Ore, Stone }
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Task {
@@ -132,7 +134,7 @@ impl Person {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum BKind { Cottage, Longhouse, Tall, Hall, Smithy, Barn, Mill, Well, Jetty, Stall }
+pub enum BKind { Cottage, Longhouse, Tall, Hall, Smithy, Barn, Mill, Well, Jetty, Stall, Mine }
 
 impl BKind {
     pub fn half(self) -> Vec2 {
@@ -147,6 +149,7 @@ impl BKind {
             BKind::Well => vec2(0.9, 0.9),
             BKind::Jetty => vec2(1.0, 4.5),
             BKind::Stall => vec2(1.4, 0.9),
+            BKind::Mine => vec2(2.2, 2.2),
         }
     }
     pub fn title(self) -> &'static str {
@@ -161,6 +164,7 @@ impl BKind {
             BKind::Well => "Well",
             BKind::Jetty => "Jetty",
             BKind::Stall => "Market stall",
+            BKind::Mine => "Iron mine",
         }
     }
     pub fn is_home(self) -> bool {
@@ -249,6 +253,7 @@ pub enum Sky { Clear, Cloudy, Rain, Mist, Snow }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Rivals { None, Neighbourly, Contested }
 
+pub use craft::{Craft, Make, Missile, Part};
 pub use hosts::{Deed, Host, Order, Posture};
 pub use wild::{Act, Animal, Sp, Wild};
 
@@ -274,7 +279,8 @@ pub struct Sim {
     pub rivals: Rivals,
     pub won: bool,
     pub dawn: u32,
-    pub wild: Wild, // the last thing saved: older saves end here
+    pub wild: Wild,   // the first saves ended before this
+    pub craft: Craft, // and later ones before this: anything new goes after it
     #[serde(skip)]
     pub search: Search,
     #[serde(skip)]
@@ -369,6 +375,7 @@ impl Sim {
         self.tick_beasts();
         self.tick_wild();
         self.tick_hosts();
+        self.tick_craft();
         if self.day as u32 != before {
             self.new_day();
         }

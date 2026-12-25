@@ -96,6 +96,43 @@ fn shots(seed: u32) {
                     g.sim.tick();
                 }
             }
+            if n == "smithy" || n == "mine" {
+                // The first village with a mine, a full rack and an armed host by the fire.
+                let v = if n == "mine" { g.sim.craft.towns.iter().position(|t| t.mine.is_some()).unwrap() } else { v };
+                [sim::Make::Bows, sim::Make::Swords].iter().for_each(|&m| g.sim.craft.towns[v].add(m, 14));
+                (0..300).for_each(|_| g.sim.tick());
+                let k = if n == "mine" { sim::BKind::Mine } else { sim::BKind::Smithy };
+                let b = g.sim.buildings.iter().find(|b| b.village as usize == v && b.kind == k).unwrap();
+                g.goal.at = b.door();
+                g.goal.yaw += b.dir.x.atan2(b.dir.y);
+            }
+            if n == "walls" || n == "siege" || n == "raising" {
+                // A village with walls, or with a host at its gates.
+                g.sim.set_guard(v, true);
+                if n != "raising" {
+                    g.sim.finish_wall(v);
+                }
+                for m in [sim::Make::Bows, sim::Make::Swords] {
+                    g.sim.craft.towns[v].add(m, 6);
+                }
+                if n == "siege" {
+                    let (at, id) = (g.sim.villages[v].c, g.sim.hosts.iter().find(|h| h.realm == 2).unwrap().id);
+                    g.sim.host_mut(id).unwrap().posture = sim::Posture::Fierce;
+                    g.sim.order(id, sim::Order::Village(v as u16, sim::Deed::WinOver));
+                    for _ in 0..12_000 {
+                        g.sim.tick();
+                        if g.sim.town(v).siege > 0 && g.sim.ticks % 200 == 0 {
+                            break;
+                        }
+                    }
+                    let to = g.sim.host(id).map_or(at, |h| h.pos);
+                    g.goal.at = to;
+                } else {
+                    for _ in 0..num("--wait", 60.0) as usize * 20 {
+                        g.sim.tick();
+                    }
+                }
+            }
             let w = &g.sim.wild;
             g.sel = if n == "standoff" {
                 g.sim.hosts.iter().find(|h| h.facing.is_some()).map_or(game::Sel::None, |h| game::Sel::Host(h.id))
@@ -182,6 +219,16 @@ fn simulate(seed: u32, years: f32) {
     let n = |w: sim::What| s.events.iter().filter(|e| e.what == w).count();
     println!("{:.0} ticks/s, worst tick {worst} us; recent events: births {} deaths {} love {} rule {} clash {}", (years * sim::YEAR * sim::DAY / sim::DT) / t.elapsed().as_secs_f32(), n(sim::What::Birth), n(sim::What::Death), n(sim::What::Love), n(sim::What::Rule), n(sim::What::Clash));
     let told = |w: &str| s.events.iter().filter(|e| e.text.contains(w)).count();
+    let (mut iron, mut made) = (0.0, [0usize; 3]);
+    for (v, t) in s.craft.towns.iter().enumerate() {
+        iron += t.iron;
+        sim::Make::ALL.iter().for_each(|&m| made[m as usize] += t.has(m) as usize);
+        if t.guard {
+            println!("{} (realm {}) on its guard, walls {:.0} %, stone {:.0}", s.villages[v].name, s.villages[v].realm, t.wall.as_ref().map_or(0.0, |w| w.share()) * 100.0, t.stone);
+        }
+    }
+    println!("mines {}, iron {iron:.0}, in stock {made:?} (ploughs, bows, swords), carried {}", s.craft.towns.iter().filter(|t| t.mine.is_some()).count(), s.hosts.iter().map(|h| format!("{}:{}/{}", h.realm, sim::Make::ALL.iter().map(|&m| s.armed(h, m)).sum::<usize>(), h.size())).collect::<Vec<_>>().join(" "));
+    println!("turned away {}, sieges {}, gates broken {}", s.events.iter().filter(|e| e.text.contains("turned away")).count(), s.events.iter().filter(|e| e.text.contains("beating on")).count(), s.events.iter().filter(|e| e.text.contains("given way")).count());
     println!("stand-offs {}, backed down {}, attacks {}, driven off {}, laid down {}", told("drawn up their hosts"), told("backed down"), told("lost patience"), told("drove off"), told("laid down the banner"));
     println!("{}", fates.iter().map(|(k, n)| format!("{n} x {k}")).collect::<Vec<_>>().join("  "));
     for e in s.events.iter().filter(|e| e.what == sim::What::Wild).rev().take(24) {

@@ -211,6 +211,7 @@ impl Sim {
                 self.tell(What::Feast, c, None, PLAYER, format!("{vn} will light the fire for {n} this evening."));
             }
         }
+        self.lord_plans(v);
         let winter = self.season() == Season::Winter;
         let vil = &mut self.villages[v];
         let n = vil.folk.len() as f32;
