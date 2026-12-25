@@ -449,7 +449,7 @@ pub fn prepare(g: &mut Game, gpu: &mut Gpu, dt: f32) {
 
 pub fn picture(g: &mut Game, size: (u32, u32), dt: f32) -> gfx::Scene {
     let run = if g.paused || g.mode == Mode::Menu { 0.0 } else { g.speed };
-    let x = scene::Extra { borders: if g.borders && g.mode != Mode::Title { sstep(150.0, 380.0, g.cam.dist) } else { 0.0 }, alpha: (g.acc / DT).clamp(0.0, 1.0) };
+    let x = scene::Extra { borders: if g.borders && g.mode != Mode::Title { sstep(150.0, 380.0, g.cam.dist) } else { 0.0 }, alpha: (g.acc / DT).clamp(0.0, 1.0), reach: if g.light { 1.0 } else { 3.0 } };
     let cam = g.cam.clone();
     scene::build(&g.sim, &mut g.decor, &cam, size, dt * run, &x)
 }

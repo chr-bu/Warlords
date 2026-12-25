@@ -447,7 +447,7 @@ struct DV { @invariant @builtin(position) pos: vec4f, @location(0) lp: vec3f, @l
 struct Tuft { p: vec3f, h: f32, col: u32, n: u32, wind: u32, wide: f32 };
 struct Args { verts: u32, count: atomic<u32>, v0: u32, i0: u32 };
 @group(1) @binding(3) var<storage, read_write> sown: array<Tuft>;
-@group(1) @binding(4) var<storage, read_write> args: array<Args, 4>;
+@group(1) @binding(4) var<storage, read_write> args: array<Args, 5>;
 @group(2) @binding(0) var<storage, read> tufts: array<Tuft>;
 const PLOT = 262144u;
 
@@ -471,7 +471,7 @@ const PLOT = 262144u;
   let edge = clip.w * 1.02 + 0.8;
   if (clip.w < 0.1 || abs(clip.x) > edge * 1.2 || abs(clip.y) > edge + 1.5) { return; }
   // Each ring hands over to the next, coarser one.
-  var fade = 1.0 - smoothstep(select(0.76, 0.5, ring == 3u), 1.0, d / reach);
+  var fade = 1.0 - smoothstep(select(0.76, 0.5, ring == select(4u, 3u, thin)), 1.0, d / reach);
   if (ring > 0u) { fade *= smoothstep(0.7, 0.95, d / reach * 2.0); }
   let sp = textureSampleLevel(smap, lin, (q + 0.5) / SIZE, 0.0);
   let n = gnormal(q, 1.0);
@@ -489,19 +489,19 @@ const PLOT = 262144u;
     let k = u32(m.y + (h1(cell + 9.3) - 0.5) * 1.6 + 6.0) % 6u;
     kind = f32(k + 1u);
     col = BLOOM[k] * (0.8 + 0.35 * r3);
-    h = h * 1.12 + 0.05;
+    h = min(h * 1.12 + 0.05, 0.8);
   } else {
     // Seed heads and dry blades turn tall grass a little golden.
     col = mix(col, col * vec3f(1.45, 1.12, 0.8), tall * r3 * 0.7) * (0.9 + 0.25 * r1);
   }
   let at = ring * PLOT + atomicAdd(&args[ring].count, 1u);
-  sown[at] = Tuft(p, h * fade, pack4x8unorm(vec4f(sqrt(clamp(col, vec3f(0.0), vec3f(1.0))), r1)), pack4x8snorm(vec4f(n, kind / 7.0)), pack2x16float(vec2f(gust, r3 * 6.283)), scale * mix(0.6, 1.0, fade) * select(1.0, 1.4, thin && !flower));
+  sown[at] = Tuft(p, h * fade, pack4x8unorm(vec4f(sqrt(clamp(col, vec3f(0.0), vec3f(1.0))), r1)), pack4x8snorm(vec4f(n, kind / 7.0)), pack2x16float(vec2f(gust, r3 * 6.283)), select(scale, min(scale, 3.5), flower) * mix(0.6, 1.0, fade) * select(1.0, 1.4, thin && !flower));
 }
 
 struct GV { @builtin(position) pos: vec4f, @location(0) p: vec3f, @location(1) n: vec3f, @location(2) c: vec3f };
 @vertex fn vs_grass(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> GV {
   let b = tufts[ii];
-  let fine = ii < PLOT * 2u;
+  let fine = ii < PLOT * select(3u, 2u, g.screen.z > 0.5);
   let cs = unpack4x8unorm(b.col); let nk = unpack4x8snorm(b.n); let wi = unpack2x16float(b.wind);
   let base = cs.rgb * cs.rgb; let r = cs.a; let kind = nk.w * 7.0;
   let t = g.cam.w;

@@ -232,6 +232,8 @@ fn look(a: &Animal, tint: impl Fn([f32; 3], f32) -> [u8; 4], sh: f32, day: f32) 
 pub struct Extra {
     pub borders: f32,
     pub alpha: f32,
+    /// How many times further than on a small graphics chip things keep their detail.
+    pub reach: f32,
 }
 
 pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x: &Extra) -> Scene {
@@ -321,6 +323,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
     // Shadows of things just outside the picture still fall into it.
     let sees = |p: Vec3, r: f32| fr.sees(p, r + 14.0);
     let day = s.day;
+    let far = |d: f32| (d * x.reach).min(1500.0);
 
     let bloom = (1.0 - sstep(0.9, 1.7, y)) * sstep(0.0, 0.2, y);
     let fall = sstep(4.0, 4.6, y) * (1.0 - sstep(6.2, 6.8, y));
@@ -333,7 +336,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         }
         let yaw = tr.size * 40.0;
         if tr.stump {
-            if q < 260.0 {
+            if q < far(260.0) {
                 b[M::Stump as usize].push(plain(p, yaw, Vec3::splat(tr.size), 30));
             }
             continue;
@@ -347,7 +350,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
                 continue;
             }
         }
-        let lod = if q < 75.0 { 0 } else if q < 240.0 { 1 } else { 2 };
+        let lod = if q < far(75.0) { 0 } else if q < far(240.0) { 1 } else { 2 };
         let m = match tr.kind {
             0 => [M::Pine, M::PineFar, M::PineFar][lod],
             1 => [M::Oak, M::OakFar, M::OakTiny][lod],
@@ -372,19 +375,19 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
     }
     for (p, k) in &d.rocks {
         let q = ground(*p);
-        if (q - eye).length() < 260.0 && sees(q, 1.5) {
+        if (q - eye).length() < far(260.0) && sees(q, 1.5) {
             b[M::Rock as usize].push(plain(q - Vec3::Y * 0.25 * *k, k * 37.0, vec3(*k, k * 0.8, k * 1.1), 30));
         }
     }
     for (p, k) in &d.bushes {
         let q = ground(*p);
-        if (q - eye).length() < 240.0 && sees(q, 1.5) {
+        if (q - eye).length() < far(240.0) && sees(q, 1.5) {
             b[M::Bush as usize].push(plain(q, k * 71.0, vec3(*k, k * (0.8 + (k * 19.0).fract() * 0.4), *k), 30));
         }
     }
     for (p, yaw) in &d.fences {
         let q = ground(*p);
-        if (q - eye).length() < 320.0 && sees(q, 1.0) {
+        if (q - eye).length() < far(320.0) && sees(q, 1.0) {
             b[M::Fence as usize].push(plain(q, yaw + 1.5708, Vec3::ONE, 30));
         }
     }
@@ -487,12 +490,12 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
     for fl in &s.fields {
         let p = ground(fl.p);
         let q = (p - eye).length();
-        if q > 620.0 || !sees(p, 14.0) || fl.sown < 0.02 {
+        if q > far(620.0) || !sees(p, 14.0) || fl.sown < 0.02 {
             continue;
         }
         let autumn = (4.0..7.0).contains(&y);
         let left = if autumn { fl.crop } else { 1.0 };
-        let (st, wide) = if q < 170.0 { (0.62, 1.0) } else { (1.25, 2.0) };
+        let (st, wide) = if q < far(170.0) { (0.62, 1.0) } else { (1.25, 2.0) };
         let (nx, nz) = ((fl.half.x * 2.0 / (st * 1.25)) as i32, (fl.half.y * 2.0 / st) as i32);
         let yaw = fl.dir.x.atan2(fl.dir.y);
         for j in 0..nz {
@@ -524,7 +527,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         let v = (a.pos - a.prev).length() / DT;
         d.beast_walk[k] += v * dt * 5.5;
         let p = vec3(pos.x, s.world.stand(pos), pos.y);
-        if (p - eye).length() > 380.0 || !sees(p, 1.0) {
+        if (p - eye).length() > far(380.0) || !sees(p, 1.0) {
             continue;
         }
         let mut i = plain(p, a.yaw, Vec3::splat(0.92 + a.shade as f32 / 1500.0), if v < 0.05 { 20 } else if v > 3.0 { 22 } else { 21 });
@@ -544,16 +547,16 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         let small = matches!(a.sp, Sp::Hare | Sp::Hen | Sp::Duck | Sp::Crow | Sp::Gull);
         let mut p = vec3(pos.x, 0.0, pos.y);
         let q = (vec3(pos.x, w.h(pos), pos.y) - eye).length();
-        if q > if small { 330.0 } else { 640.0 } || !sees(vec3(pos.x, w.h(pos).max(0.0) + a.y, pos.y), if a.sp == Sp::Whale { 9.0 } else { 1.5 }) {
+        if q > far(if small { 330.0 } else { 640.0 }) || !sees(vec3(pos.x, w.h(pos).max(0.0) + a.y, pos.y), if a.sp == Sp::Whale { 9.0 } else { 1.5 }) {
             continue;
         }
         let y = lerp(a.py, a.y, x.alpha);
         let step = (a.pos - a.prev).length();
         let v = step / DT;
         // Like the people, a little larger from far away.
-        let far = lerp(1.0, 1.8, sstep(90.0, 420.0, q));
+        let big = lerp(1.0, 1.8, sstep(90.0, 420.0, q));
         let sh = a.shade as f32 / 255.0;
-        let grown = a.size(day) * (0.94 + sh * 0.12) * far;
+        let grown = a.size(day) * (0.94 + sh * 0.12) * big;
         let ph = a.gait - (1.0 - x.alpha) * step * 3.4;
         let (m, k, c1, c2, c3) = look(a, tint, sh, day);
         let size = k * grown;
@@ -615,7 +618,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
     }
     for c in &s.wild.carcasses {
         let p = ground(c.pos);
-        if (p - eye).length() > 300.0 || !sees(p, 1.5) {
+        if (p - eye).length() > far(300.0) || !sees(p, 1.5) {
             continue;
         }
         let (m, c1) = match c.sp { Sp::Deer => (M::Hind, [150, 108, 72, 255]), Sp::Boar => (M::Boar, [84, 68, 58, 255]), Sp::Wolf => (M::Wolf, [120, 114, 108, 255]), Sp::Hare => (M::Hare, [150, 122, 92, 255]), Sp::Duck => (M::Duck, [130, 110, 90, 255]), _ => (M::Sheep, [226, 218, 200, 255]) };
@@ -629,7 +632,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
     for (k, sl) in s.wild.shoals.iter().enumerate() {
         let c = sl.prev.lerp(sl.pos, x.alpha);
         let q = (vec3(c.x, 0.0, c.y) - eye).length();
-        if q > 280.0 || !sees(vec3(c.x, surface(c), c.y), 6.0) {
+        if q > far(280.0) || !sees(vec3(c.x, surface(c), c.y), 6.0) {
             continue;
         }
         let n = (sl.n * 0.5).clamp(2.0, 40.0) as u32;
@@ -733,7 +736,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         d.walk[id as usize] += v * dt * 4.6;
         let mut at = vec3(pos.x, s.world.stand(pos), pos.y);
         let q = (at - eye).length();
-        if q > 620.0 || !sees(at, 1.5) {
+        if q > far(620.0) || !sees(at, 1.5) {
             continue;
         }
         let age = p.age(day);
@@ -808,7 +811,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             b[M::Horse as usize].push(h);
             i.p.y += 0.70 * size;
         }
-        if q > 260.0 {
+        if q > far(260.0) {
             b[if p.female { M::Woman } else { M::Man } as usize].push(i);
             if p.captain {
                 let mut j = i;
@@ -899,7 +902,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         g.lights[k] = l.1;
     }
     g.grass2.w = lights.len() as f32;
-    Scene { g, batches: b, puffs, grass: cam.dist < 270.0 }
+    Scene { g, batches: b, puffs, grass: cam.dist < if x.reach > 1.0 { 540.0 } else { 270.0 } }
 }
 
 fn fire(puffs: &mut Vec<[f32; 8]>, lights: &mut Vec<(f32, [Vec4; 2])>, p: Vec3, k: f32, t: f32, d: f32) {

@@ -436,8 +436,8 @@ fn broadleaf(b: &mut B, birch: bool, lod: u32) {
     let (per, size) = match (birch, lod) {
         (false, 0) => (72, 0.72),
         (true, 0) => (52, 0.56),
-        (false, _) => (10, 1.5),
-        (true, _) => (8, 1.15),
+        (false, _) => (30, 0.98),
+        (true, _) => (22, 0.78),
     };
     leaves(b, if lod > 0 { SPRIGS } else { SPRAY }, &balls, per, size, h * 0.45, h * 1.05);
 }
@@ -452,14 +452,14 @@ fn bush(b: &mut B) {
 
 fn pine(b: &mut B, far: bool) {
     b.on(LEAF, OWN).tube(vec3(0.0, -0.3, 0.0), vec3(0.0, 2.2, 0.0), 0.2, 0.13, if far { 4 } else { 6 }, [84, 62, 46], [104, 78, 56]);
-    let n = if far { 2 } else { 5 };
+    let n = if far { 4 } else { 5 };
     for k in 0..n {
         let t = k as f32 / n as f32;
         let y = 1.1 + t * 5.0;
         let r = 1.55 * (1.0 - t * 0.82);
-        let top = y + if far { 3.4 } else { 2.0 };
+        let top = y + if far { 2.3 } else { 2.0 };
         let r1 = if far { r } else { r * 0.8 };
-        b.on(LEAF, NEEDLE).tube(vec3(0.0, y, 0.0), vec3(0.07 * (k % 2) as f32, top, 0.05), r1, 0.0, if far { 5 } else { 9 }, if far { [118, 126, 120] } else { [84, 92, 86] }, [235, 240, 235]);
+        b.on(LEAF, NEEDLE).tube(vec3(0.0, y, 0.0), vec3(0.07 * (k % 2) as f32, top, 0.05), r1, 0.0, if far { 8 } else { 9 }, if far { [118, 126, 120] } else { [84, 92, 86] }, [235, 240, 235]);
         if far {
             continue;
         }

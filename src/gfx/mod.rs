@@ -16,8 +16,8 @@ const SHADOW: u32 = 3072;
 const SHADOW_LIGHT: u32 = 2048;
 const CHUNK: u32 = 64;
 const MIPS: usize = 6;
-/// Grass grows in four rings round the viewer, each twice as wide and half as dense as the last.
-const RINGS: u32 = 4;
+/// Grass grows in five rings (four when drawing lightly) round the viewer, each twice as wide and half as dense as the last.
+const RINGS: u32 = 5;
 const TUFTS: u32 = 512 * 512;
 
 #[repr(C)]
@@ -567,7 +567,7 @@ impl Gpu {
                 }
                 // No more detail than the pixels of this shadow map can show.
                 let r = sc.g.misc[k];
-                let as_ = match (if self.light && r >= 45.0 { 2 } else if r < 45.0 { 0 } else if r < 100.0 { 1 } else { 2 }, M::ALL[m]) {
+                let as_ = match (if self.light { if r < 45.0 { 0 } else { 2 } } else if r < 70.0 { 0 } else if r < 250.0 { 1 } else { 2 }, M::ALL[m]) {
                     (1, M::Oak) => M::OakFar,
                     (1, M::Birch) => M::BirchFar,
                     (2, M::Oak | M::OakFar) => M::OakTiny,
@@ -602,18 +602,20 @@ impl Gpu {
             let c = vec3((i % nc * CHUNK) as f32 + 32.0, (lo + hi) * 0.5, (i / nc * CHUNK) as f32 + 32.0);
             let r = 46.0 + (hi - lo) * 0.5;
             let d = ((c - cam).length() - 46.0).max(0.0);
+            let d = if self.light { d } else { d * 0.4 };
             let lod = if d < 170.0 { 0 } else if d < 380.0 { 1 } else if d < 800.0 { 2 } else { 3 };
             chunks.push((i, lod, fr.sees(c, r), (c - sc.g.focus.truncate()).length() - r));
         }
         let mut enc = self.device.create_command_encoder(&Default::default());
+        let (rings, fine) = if self.light { (RINGS - 1, 2) } else { (RINGS, 3) };
         if sc.grass {
-            let n: Vec<[u32; 4]> = (0..RINGS).map(|k| [if k < 2 { 27 } else { 9 }, 0, 0, k * TUFTS]).collect();
+            let n: Vec<[u32; 4]> = (0..RINGS).map(|k| [if k < fine { 27 } else { 9 }, 0, 0, k * TUFTS]).collect();
             self.queue.write_buffer(&self.tuft_n, 0, bytemuck::cast_slice(&n));
             let mut p = enc.begin_compute_pass(&Default::default());
             p.set_pipeline(&self.pipes.sow);
             p.set_bind_group(0, &self.g0, &[]);
             p.set_bind_group(1, &self.g_sow, &[]);
-            p.dispatch_workgroups(64, 64, RINGS);
+            p.dispatch_workgroups(64, 64, rings);
         }
         let objs = |p: &mut wgpu::RenderPass, list: usize| {
             p.set_vertex_buffer(0, self.mesh_v.slice(..));
@@ -666,7 +668,7 @@ impl Gpu {
             if sc.grass {
                 p.set_pipeline(&self.pipes.grass);
                 p.set_bind_group(2, &self.g_tufts, &[]);
-                for k in 0..RINGS {
+                for k in 0..rings {
                     p.draw_indirect(&self.tuft_n, k as u64 * 16);
                 }
             }

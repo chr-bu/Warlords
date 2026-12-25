@@ -954,7 +954,7 @@ fn menu(ctx: &egui::Context, g: &mut Game) {
                     g.sharp = pc / 100.0;
                 }
                 ui.checkbox(&mut g.ease, "Lower it by itself when slow");
-                ui.checkbox(&mut g.light, "Lighter grass and shadows");
+                ui.checkbox(&mut g.light, "Lighter grass, shadows and distance");
                 ui.columns(2, |c| {
                     if c[0].button("Smaller text").clicked() {
                         g.scale = (g.scale - 0.1).max(0.6);
