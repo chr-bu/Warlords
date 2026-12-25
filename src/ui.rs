@@ -978,7 +978,7 @@ fn rivals(ui: &mut egui::Ui, g: &mut Game) {
     for (r, n, t) in [
         (Rivals::None, "Alone", "No other lords. Every village is free to choose you."),
         (Rivals::Neighbourly, "Neighbours", "Three other lords, who only court free villages."),
-        (Rivals::Contested, "Rivals", "Three other lords, who also try to win villages from you, and may attack a weaker host."),
+        (Rivals::Contested, "Rivals", "Three other lords with plans of their own. They join forces, march on your villages and come to the aid of theirs."),
     ] {
         ui.radio_value(&mut g.new_rivals, r, n).on_hover_text(t);
     }

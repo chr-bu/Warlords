@@ -2,6 +2,7 @@
 pub mod craft;
 pub mod hosts;
 pub mod life;
+pub mod lords;
 pub mod names;
 pub mod people;
 pub mod setup;
@@ -282,6 +283,8 @@ pub struct Sim {
     pub wild: Wild,   // the first saves ended before this
     pub craft: Craft, // and later ones before this: anything new goes after it
     #[serde(skip)]
+    pub lords: Vec<lords::Lord>,
+    #[serde(skip)]
     pub search: Search,
     #[serde(skip)]
     pub crowd: Vec<Vec<Pid>>,
@@ -374,6 +377,7 @@ impl Sim {
         }
         self.tick_beasts();
         self.tick_wild();
+        self.tick_lords();
         self.tick_hosts();
         self.tick_craft();
         if self.day as u32 != before {

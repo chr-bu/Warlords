@@ -35,7 +35,10 @@ Send a captain to one of your own villages and choose *Put the smithy to work*. 
 
     cargo test --release
     target/release/warlords --simulate --seed 7 --years 4
+    target/release/warlords --simulate --stand-in --seed 7 --years 2
     target/release/warlords --seed 7 --shots "2.86,-1,30,0.4,0,play,feast.png"
+
+`--stand-in` plays your side as a sensible person might, to see how hard the other lords are to beat.
 
 Add `--bench` to time each picture. `--shots` renders without a window: day, village (-1 is yours), distance, yaw, tilt, interface, file.
 
@@ -45,6 +48,7 @@ Add `--bench` to time each picture. `--shots` renders without a window: day, vil
 - `src/sim/people.rs`: what each person does from moment to moment
 - `src/sim/life.rs`: friendship, marriage, birth, death, moving house
 - `src/sim/hosts.rs`: captains, winning villages, stand-offs, skirmishes, rival lords
+- `src/sim/lords.rs`: what the other lords want in a contested land, and how they go about it
 - `src/sim/craft.rs`: ploughs, bows and swords, iron mines, missiles, walls and sieges. A new weapon is a row in `Make::spec`, a new missile a row in `Missile::spec`
 - `src/gfx/`: models, shaders and the renderer
 - `src/ui.rs`, `src/app.rs`, `src/game.rs`, `src/audio.rs`: interface, window, play, sound

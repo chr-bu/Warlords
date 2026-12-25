@@ -626,7 +626,12 @@ impl Sim {
             }
             let w = self.town(v).wall.as_ref().unwrap();
             let foe = match h.order {
-                Order::Village(o, _) => o as usize == v && h.posture != Posture::Gentle,
+                Order::Village(o, d) => o as usize == v && match h.posture {
+                    Posture::Gentle => false,
+                    // They open to a firm host that is plainly the stronger.
+                    Posture::Firm => d != Deed::WinOver || self.pressing(v, h.realm) <= self.guard_might(v),
+                    Posture::Fierce => true,
+                },
                 Order::Go(p) => h.posture != Posture::Gentle && w.encloses(p),
                 Order::Attack(t) => self.host(t).is_some_and(|t| w.encloses(t.pos)),
                 Order::Hold => false,
@@ -706,7 +711,7 @@ impl Sim {
     }
 
     // ----------------------------------------------------------------- other lords
-    /// Once a day the other lords look to their smithies and their walls.
+    /// Once a day the other lords look to their smithies.
     pub(super) fn lord_plans(&mut self, v: usize) {
         let realm = self.villages[v].realm;
         if realm <= PLAYER {
@@ -714,7 +719,7 @@ impl Sim {
         }
         let war = self.rivals == Rivals::Contested;
         let t = self.town(v);
-        let order = if war && t.weapons() < 6 {
+        let order = if war && t.weapons() < 10 {
             Some(if t.iron >= 6.0 { Make::Swords } else { Make::Bows })
         } else if (t.has(Make::Ploughs) as usize) < self.villages[v].fields.len() {
             Some(Make::Ploughs)
@@ -722,12 +727,5 @@ impl Sim {
             None
         };
         self.craft.towns[v].order = order;
-        // One stronghold each, in their largest village.
-        if war && self.day >= 6.0 {
-            let mine: Vec<usize> = (0..self.villages.len()).filter(|&o| self.villages[o].realm == realm).collect();
-            if !mine.iter().any(|&o| self.town(o).guard) && mine.iter().max_by_key(|&&o| self.villages[o].folk.len()) == Some(&v) {
-                self.set_guard(v, true);
-            }
-        }
     }
 }

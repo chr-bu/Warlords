@@ -565,6 +565,12 @@ impl Sim {
         able * 0.4 * (0.25 + 0.75 * vil.hearts[vil.realm as usize] / 100.0)
     }
 
+    /// Strength of everybody a realm has sent to win this village, there or at its gates.
+    pub fn pressing(&self, v: usize, realm: u8) -> f32 {
+        let c = self.villages[v].c;
+        self.hosts.iter().filter(|h| h.realm == realm && h.order == Order::Village(v as u16, Deed::WinOver) && (h.pos - c).length() < 75.0).map(|h| self.might(h)).sum()
+    }
+
     /// What it takes to overawe a village: its people, the weapons on the rack, and the walls.
     pub fn guard_might(&self, v: usize) -> f32 {
         let (n, t) = (self.defenders(v), self.town(v));
@@ -630,7 +636,7 @@ impl Sim {
                 self.note(id, format!("{} is with us.", self.villages[v].name.clone()));
                 return;
             }
-            let guard = self.guard_might(v);
+            let (guard, might) = (self.guard_might(v), self.pressing(v, realm).max(might));
             let vil = &mut self.villages[v];
             let own = vil.realm as usize;
             match posture {
@@ -713,7 +719,9 @@ impl Sim {
                 self.tell(What::Rule, pos, Some(cap), PLAYER, format!("{lord} has no village left. {n} has laid down the banner, and the host has gone home."));
                 return self.disband(id);
             }
-            self.rival(id);
+            if self.rivals != Rivals::Contested {
+                self.rival(id);
+            }
         }
     }
 
@@ -733,7 +741,10 @@ impl Sim {
             return false;
         };
         let t = me.facing.filter(|f| f.0 == foe.id).map_or(0.0, |f| f.1) + 1.0;
-        let (mine, theirs) = (self.might(me), self.might(foe));
+        // Friends in the same village stand together.
+        let c = self.villages[v].c;
+        let side = |r: u8| self.hosts.iter().filter(|h| h.realm == r && h.camped() && (h.pos - c).length() < 16.0).map(|h| self.might(h)).sum::<f32>();
+        let (mine, theirs) = (side(me.realm), side(foe.realm));
         let (stronger, weaker) = (mine >= theirs * 1.5, theirs >= mine * 1.5);
         let owner = self.villages[v].realm;
         // Where the village belongs to neither, whoever came last is the visitor.
@@ -900,6 +911,7 @@ impl Sim {
     }
 
     // ----------------------------------------------------------------- rivals
+    /// Neighbourly lords live from day to day and only court free villages. For the others see lords.rs.
     fn rival(&mut self, id: u32) {
         let h = self.host_mut(id).unwrap();
         h.think -= 1.0;
@@ -913,8 +925,7 @@ impl Sim {
             (0..s.villages.len()).filter(|&v| f(v) && s.world.connected(pos, s.villages[v].c)).min_by(|&a, &b| (s.villages[a].c - pos).length().total_cmp(&(s.villages[b].c - pos).length()))
         };
         let home = near(self, &|v| self.villages[v].realm == realm);
-        let temper = if realm == 2 && self.rivals == Rivals::Contested { Posture::Firm } else { Posture::Gentle };
-        self.host_mut(id).unwrap().posture = temper;
+        self.host_mut(id).unwrap().posture = Posture::Gentle;
         if size < 9 {
             if let Some(v) = home {
                 return self.order(id, Order::Village(v as u16, Deed::Muster));
@@ -932,7 +943,6 @@ impl Sim {
                 }
             }
         }
-        let contested = self.rivals == Rivals::Contested;
         let most = self.villages.len() * 2 / 7;
         if self.holdings(realm) >= most || self.rng.chance(0.55) {
             // Content for now: ride the bounds.
@@ -941,10 +951,7 @@ impl Sim {
             }
             return;
         }
-        let goal = near(self, &|v| {
-            let r = self.villages[v].realm;
-            r == 0 || (contested && r != realm && self.villages[v].hearts[r as usize] < 50.0)
-        });
+        let goal = near(self, &|v| self.villages[v].realm == 0);
         if let Some(v) = goal {
             self.order(id, Order::Village(v as u16, Deed::WinOver));
         }

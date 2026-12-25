@@ -668,7 +668,8 @@ mod tests {
 
     #[test]
     fn walls_turn_away_the_firm_and_let_in_the_gentle() {
-        let (mut s, v, h) = walled(Posture::Firm, 14);
+        let (mut s, v, h) = walled(Posture::Firm, 12);
+        assert!(s.might(s.host(h).unwrap()) < s.guard_might(v));
         assert!(until(&mut s, 900, "turned away"));
         assert!(!s.town(v).wall.as_ref().unwrap().encloses(s.host(h).unwrap().pos));
         let (mut s, v, h) = walled(Posture::Gentle, 14);
@@ -754,6 +755,106 @@ mod tests {
             run(&mut s, 60);
             assert_eq!(told(&s, "lost patience"), fight, "{land:?} {ours} {theirs}");
         }
+    }
+
+    #[test]
+    fn lords_join_forces_and_spare_the_last_village() {
+        // The player looks on. The others divide the land, but nobody is ever put out of the game.
+        let mut s = Sim::new(7, Rivals::Contested);
+        let (mut together, mut started) = (0, 0);
+        for _ in 0..12 * 240 {
+            run(&mut s, 1);
+            assert!(s.holdings(PLAYER) >= 1);
+            for c in s.lords.iter().flat_map(|l| &l.plans) {
+                started += 1;
+                together = together.max(c.hosts.len());
+                assert!(c.hosts.iter().all(|&h| s.host(h).is_none_or(|h| h.realm != PLAYER)));
+            }
+        }
+        println!("up to {together} hosts together, land {:?}", (0..5).map(|r| s.holdings(r)).collect::<Vec<_>>());
+        assert!(started > 0 && together >= 2);
+        assert!(s.holdings(0) <= 5 && (2..5).all(|r| s.holdings(r) <= 11));
+        // Plans are not saved, but soon made again.
+        let mut b = decode(&encode(&s).unwrap()).unwrap();
+        assert!(b.lords.is_empty());
+        run(&mut b, 120);
+        assert!(b.lords.iter().any(|l| l.foe > 0));
+    }
+
+    #[test]
+    fn a_lord_comes_to_the_aid_of_a_village() {
+        let mut s = Sim::new(7, Rivals::Contested);
+        let v = s.villages.iter().position(|v| v.realm == 2).unwrap();
+        let (c, a) = (s.villages[v].c, s.hosts.iter().find(|h| h.realm == PLAYER).unwrap().id);
+        let theirs = s.hosts.iter().find(|h| h.realm == 2).unwrap().id;
+        // The Red Thane's captain is out in the fields when ours walks in.
+        s.order(theirs, Order::Go(c + vec2(0.0, 60.0)));
+        run(&mut s, 40);
+        s.host_mut(a).unwrap().pos = c + vec2(5.0, 0.0);
+        s.host_mut(a).unwrap().posture = Posture::Gentle;
+        for p in s.host(a).unwrap().members.clone() {
+            s.pm(p).pos = c + vec2(6.0, 0.0);
+        }
+        s.order(a, Order::Village(v as u16, Deed::WinOver));
+        let came = (0..60).any(|_| {
+            run(&mut s, 1);
+            s.lords[2].plans.iter().any(|p| p.aim == lords::Aim::Relieve(v) && p.hosts.contains(&theirs))
+        });
+        assert!(came);
+        assert!((0..60).any(|_| {
+            run(&mut s, 1);
+            s.host(theirs).is_some_and(|h| (h.pos - c).length() < 30.0)
+        }));
+    }
+
+    #[test]
+    fn neighbourly_lords_make_no_war_plans() {
+        let mut s = Sim::new(7, Rivals::Neighbourly);
+        run(&mut s, 480);
+        assert!(s.lords.is_empty() && !told(&s, "lost patience") && !told(&s, "Travellers"));
+    }
+
+    #[test]
+    fn gates_open_to_a_firm_host_that_is_plainly_stronger() {
+        let (mut s, v, h) = walled(Posture::Firm, 14);
+        for p in s.host(h).unwrap().members.clone() {
+            s.set_gear(p, Some(Make::Swords));
+        }
+        // Most of the village is away.
+        for p in s.villages[v].folk.clone().into_iter().skip(12) {
+            s.pm(p).born = s.day - 5.0 * YEAR;
+        }
+        assert!(s.might(s.host(h).unwrap()) > s.guard_might(v));
+        assert!((0..900).any(|_| {
+            run(&mut s, 1);
+            s.host(h).is_some_and(|h| s.town(v).wall.as_ref().unwrap().encloses(h.pos))
+        }));
+        assert!(!told(&s, "turned away") && !told(&s, "beating on"));
+    }
+
+    #[test]
+    fn a_lord_lays_siege_when_that_is_what_it_takes() {
+        // Too few to overawe a walled village, but enough to take it once they are inside.
+        let mut s = Sim::new(7, Rivals::Contested);
+        let v = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        let other = s.villages.iter().position(|v| v.realm == 0).unwrap();
+        s.villages[other].realm = PLAYER; // so that this is not the last one
+        s.set_guard(v, true);
+        s.finish_wall(v);
+        let ours = s.hosts.iter().find(|h| h.realm == PLAYER).unwrap().id;
+        s.host_mut(ours).unwrap().pos = s.villages[other].c;
+        let h = s.hosts.iter().find(|h| h.realm == 2).map(|h| h.id).unwrap();
+        s.host_mut(h).unwrap().food = 900.0;
+        // They set out from the next village.
+        let from = s.villages[s.villages[v].near[0] as usize].c + vec2(5.0, 0.0);
+        s.host_mut(h).unwrap().pos = from;
+        for p in s.host(h).unwrap().members.clone() {
+            s.pm(p).pos = from;
+        }
+        s.tick();
+        let rally = s.p(s.host(h).unwrap().captain).village as usize;
+        s.lords[2].plans = vec![lords::Campaign { aim: lords::Aim::Win(v), hosts: vec![h], rally, stage: lords::Stage::March, time: 0.0, quiet: 0.0 }];
+        assert!(until(&mut s, 200, "beating on"));
     }
 
     #[test]

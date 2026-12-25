@@ -191,11 +191,22 @@ fn simulate(seed: u32, years: f32) {
     let end = s.day + years * sim::YEAR;
     let mut last = s.day as u32;
     let mut worst = 0u128;
+    let bot = std::env::args().any(|a| a == "--stand-in");
+    let (mut had, mut lost, mut won_at) = (1, 0, None);
     let mut fates = std::collections::BTreeMap::<String, u32>::new();
     while s.day < end {
+        if bot && s.ticks % 200 == 0 {
+            stand_in(&mut s);
+        }
         let q = std::time::Instant::now();
         s.tick();
         worst = worst.max(q.elapsed().as_micros());
+        let now = s.holdings(sim::PLAYER);
+        lost += usize::from(now < had);
+        had = now;
+        if s.won && won_at.is_none() {
+            won_at = Some(s.day / sim::YEAR);
+        }
         for (_, how) in s.wild.fates.drain(..) {
             *fates.entry(if let Some(i) = how.find(" fell to ") { how[..i].to_string() + " was shot." } else { how }).or_insert(0) += 1;
         }
@@ -218,6 +229,7 @@ fn simulate(seed: u32, years: f32) {
     }
     let n = |w: sim::What| s.events.iter().filter(|e| e.what == w).count();
     println!("{:.0} ticks/s, worst tick {worst} us; recent events: births {} deaths {} love {} rule {} clash {}", (years * sim::YEAR * sim::DAY / sim::DT) / t.elapsed().as_secs_f32(), n(sim::What::Birth), n(sim::What::Death), n(sim::What::Love), n(sim::What::Rule), n(sim::What::Clash));
+    println!("player: won {}, lost a village {lost} times, holds {had}", won_at.map_or("never".into(), |y| format!("after {y:.1} years")));
     let told = |w: &str| s.events.iter().filter(|e| e.text.contains(w)).count();
     let (mut iron, mut made) = (0.0, [0usize; 3]);
     for (v, t) in s.craft.towns.iter().enumerate() {
@@ -236,5 +248,44 @@ fn simulate(seed: u32, years: f32) {
     }
     for e in s.events.iter().filter(|e| e.realm < 5).rev().take(8) {
         println!("  {}: {}", s.date(e.day), e.text);
+    }
+}
+
+/// Plays the player's side in simulations, about as well as a sensible person would: gather a good
+/// host at home, arm it, and take the nearest village it can, by pressure when strong enough.
+fn stand_in(s: &mut sim::Sim) {
+    use sim::*;
+    let ours: Vec<usize> = (0..s.villages.len()).filter(|&v| s.villages[v].realm == PLAYER).collect();
+    for &v in &ours {
+        if s.craft.towns[v].order.is_none() && s.craft.towns[v].weapons() < 8 {
+            s.craft.towns[v].order = Some(if s.craft.towns[v].iron > 4.0 { Make::Swords } else { Make::Bows });
+        }
+    }
+    if s.captains(PLAYER) < s.captain_limit(PLAYER) {
+        if let Some(&v) = ours.iter().max_by_key(|&&v| s.villages[v].folk.len()) {
+            if let Some(h) = s.raise_captain(v, PLAYER) {
+                s.muster(h, v, 5);
+            }
+        }
+    }
+    let hosts: Vec<u32> = s.hosts.iter().filter(|h| h.realm == PLAYER && h.militia.is_none() && !h.fighting && h.path.is_empty() && h.order == Order::Hold).map(|h| h.id).collect();
+    let mut aimed: Vec<usize> = s.hosts.iter().filter(|h| h.realm == PLAYER).filter_map(|h| match h.order { Order::Village(v, Deed::WinOver) => Some(v as usize), _ => None }).collect();
+    for id in hosts {
+        let h = s.host(id).unwrap();
+        let (pos, size, food, might) = (h.pos, h.size(), h.food, s.might(h));
+        let near = |l: Vec<usize>| l.into_iter().filter(|&v| s.world.connected(pos, s.villages[v].c)).min_by(|&a, &b| (s.villages[a].c - pos).length().total_cmp(&(s.villages[b].c - pos).length()));
+        let home = near(ours.iter().copied().filter(|&v| size >= 15 || s.villages[v].hearts[1] > 50.0).collect());
+        let goal = near((0..s.villages.len()).filter(|v| !ours.contains(v) && !aimed.contains(v)).collect());
+        let (order, posture) = match (home, goal) {
+            (Some(v), _) if size < 15 => (Order::Village(v as u16, Deed::Muster), Posture::Firm),
+            (Some(v), _) if food < size as f32 * 2.0 => (Order::Village(v as u16, Deed::Provision), Posture::Firm),
+            (_, Some(v)) => {
+                aimed.push(v);
+                (Order::Village(v as u16, Deed::WinOver), if might > s.guard_might(v) { Posture::Firm } else { Posture::Gentle })
+            }
+            _ => continue,
+        };
+        s.host_mut(id).unwrap().posture = posture;
+        s.order(id, order);
     }
 }
