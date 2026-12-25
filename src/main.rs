@@ -1,0 +1,139 @@
+mod app;
+mod audio;
+mod game;
+mod gfx;
+mod sim;
+mod ui;
+mod util;
+mod world;
+
+/// Reads `--name value` from the command line.
+fn arg(name: &str) -> Option<String> {
+    let a: Vec<String> = std::env::args().collect();
+    a.iter().position(|x| x == name).and_then(|i| a.get(i + 1).cloned())
+}
+fn num(name: &str, or: f32) -> f32 {
+    arg(name).and_then(|s| s.parse().ok()).unwrap_or(or)
+}
+
+fn main() {
+    let flag = |n: &str| std::env::args().any(|a| a == n);
+    let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_secs() as u32 % 100_000);
+    if flag("--simulate") {
+        return simulate(num("--seed", 7.0) as u32, num("--years", 1.0));
+    }
+    if flag("--shots") {
+        return shots(num("--seed", 7.0) as u32);
+    }
+    let seed = num("--seed", clock as f32) as u32;
+    // The title screen shows the land you left, or a fresh one.
+    let sim = game::Game::load().unwrap_or_else(|_| sim::Sim::new(seed, sim::Rivals::Neighbourly));
+    let mut g = game::Game::new(sim);
+    g.new_seed = seed;
+    g.scale = num("--scale", 1.1);
+    if flag("--mute") {
+        g.music = false;
+        g.sound = false;
+    }
+    let test = arg("--test-seconds").and_then(|s| s.parse().ok());
+    app::run(g, flag("--windowed"), test);
+}
+
+/// Render still pictures without opening a window, for checking the look of the game:
+/// (a village can also be a place, as metres east and south of yours, like -60:11)
+/// --shots "day,village,distance,yaw,tilt,ui,file;..." where ui is none, play, person, village, ask, help or title.
+fn shots(seed: u32) {
+    let list = arg("--shots").unwrap();
+    let size = arg("--size").unwrap_or_else(|| "5120x1440".into());
+    let (w, h) = size.split_once('x').map(|(a, b)| (a.parse::<u32>().unwrap(), b.parse::<u32>().unwrap())).unwrap();
+    let inst = gfx::wgpu_instance();
+    let (mut gpu, _) = gfx::Gpu::new(&inst, None);
+    let mut g = game::Game::new(sim::Sim::new(seed, sim::Rivals::Contested));
+    g.size = glam::vec2(w as f32, h as f32);
+    let ctx = egui::Context::default();
+    ui::setup(&ctx);
+    for shot in list.split(';') {
+        let p: Vec<&str> = shot.split(',').collect();
+        let f = |i: usize| p[i].parse::<f32>().unwrap();
+        while g.sim.day < f(0) {
+            g.sim.tick();
+        }
+        let off = p[1].split_once(':').map(|(a, b)| glam::vec2(a.parse().unwrap(), b.parse().unwrap()));
+        let v = if off.is_some() || f(1) < 0.0 { g.sim.villages.iter().position(|v| v.realm == 1).unwrap_or(0) } else { f(1) as usize };
+        g.goal = gfx::scene::Camera { at: g.sim.villages[v].c + off.unwrap_or_default(), y: 0.0, yaw: f(3), dist: f(2), tilt: f(4) };
+        g.mode = if p[5] == "title" { game::Mode::Title } else { game::Mode::Play };
+        g.help = p[5] == "help";
+        g.sel = if p[5] == "village" { game::Sel::Village(v) } else { game::Sel::None };
+        if p[5] == "person" {
+            g.meet_someone();
+            g.goal.dist = f(2);
+        }
+        g.cam = g.goal.clone();
+        g.fresh_land = true;
+        for _ in 0..40 {
+            g.update(sim::DT);
+        }
+        g.cam = g.goal.clone();
+        g.update(0.0001);
+        g.ask = (p[5] == "ask").then(|| (g.sim.villages[v].near.first().map_or(v, |&n| n as usize), g.size * 0.35));
+        app::prepare(&mut g, &mut gpu, 0.0);
+        let mut ui = None;
+        for k in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32))), time: Some(ctx.cumulative_frame_nr() as f64 + k as f64), ..Default::default() };
+            let out = ctx.run(input, |c| if p[5] != "none" { ui::draw(c, &mut g) });
+            let jobs = ctx.tessellate(out.shapes, 1.0);
+            let sc = app::picture(&mut g, (w, h), 0.01);
+            if k < 2 {
+                // Lets egui settle its layout and uploads its fonts.
+                gpu.save_png(&sc, (w, h), Some((jobs, out.textures_delta, 1.0)), "");
+            } else {
+                ui = Some((jobs, out.textures_delta, 1.0));
+            }
+        }
+        let t = std::time::Instant::now();
+        let sc = app::picture(&mut g, (w, h), 0.01);
+        let a = t.elapsed();
+        gpu.save_png(&sc, (w, h), ui, p[6]);
+        if std::env::args().any(|a| a == "--bench") {
+            println!("{}: {:.2} ms a frame", p[6], gpu.bench(&sc, (w, h), 60));
+        }
+        println!("{}: {} hour {:.1} at {}, scene {a:?}, {} instances", p[6], g.sim.date(g.sim.day), g.sim.hour(), g.sim.villages[v].name, sc.batches.iter().map(|b| b.len()).sum::<usize>());
+    }
+}
+
+fn simulate(seed: u32, years: f32) {
+    let t = std::time::Instant::now();
+    let r = if arg("--rivals").as_deref() == Some("neighbourly") { sim::Rivals::Neighbourly } else { sim::Rivals::Contested };
+    let mut s = sim::Sim::new(seed, r);
+    println!("land in {:?}: {} villages, {} people, {} trees, {} rivers, {} bridges, {} fields", t.elapsed(), s.villages.len(), s.live.len(), s.world.trees.len(), s.world.rivers.len(), s.world.bridges.len(), s.fields.len());
+    let t = std::time::Instant::now();
+    let end = s.day + years * sim::YEAR;
+    let mut last = s.day as u32;
+    let mut worst = 0u128;
+    while s.day < end {
+        let q = std::time::Instant::now();
+        s.tick();
+        worst = worst.max(q.elapsed().as_micros());
+        if s.day as u32 != last {
+            last = s.day as u32;
+            if last % 2 == 0 {
+                let f: f32 = s.villages.iter().map(|v| v.food).sum::<f32>() / s.live.len() as f32;
+                let w: f32 = s.villages.iter().map(|v| v.wood).sum::<f32>() / s.villages.len() as f32;
+                let g: f32 = s.villages.iter().map(|v| v.wares).sum::<f32>() / s.villages.len() as f32;
+                let low = s.villages.iter().filter(|v| v.food < 1.0).count();
+                let m: f32 = s.live.iter().map(|&p| s.p(p).mood).sum::<f32>() / s.live.len() as f32;
+                let r: Vec<usize> = (0..5).map(|r| s.holdings(r)).collect();
+                println!("{:<18} pop {} food/head {f:.1} (empty {low}) wood {w:.0} wares {g:.0} mood {m:.0} realms {r:?} hosts {} deer {}", s.date(s.day), s.live.len(), s.hosts.len(), s.deer.len());
+            }
+        }
+    }
+    for h in &s.hosts {
+        let v = s.villages.iter().min_by(|a, b| (a.c - h.pos).length().total_cmp(&(b.c - h.pos).length())).unwrap();
+        println!("host realm {} size {} food {:.0} {:?} path {} think {:.0} note '{}' near {} ({:.0}) hearts {:?} connected {}", h.realm, h.size(), h.food, h.order, h.path.len(), h.think, h.note, v.name, (v.c - h.pos).length(), v.hearts, s.villages.iter().filter(|v| s.world.connected(h.pos, v.c)).count());
+    }
+    let n = |w: sim::What| s.events.iter().filter(|e| e.what == w).count();
+    println!("{:.0} ticks/s, worst tick {worst} us; recent events: births {} deaths {} love {} rule {} clash {}", (years * sim::YEAR * sim::DAY / sim::DT) / t.elapsed().as_secs_f32(), n(sim::What::Birth), n(sim::What::Death), n(sim::What::Love), n(sim::What::Rule), n(sim::What::Clash));
+    for e in s.events.iter().filter(|e| e.realm < 5).rev().take(8) {
+        println!("  {}: {}", s.date(e.day), e.text);
+    }
+}

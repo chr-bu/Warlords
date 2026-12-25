@@ -1,0 +1,234 @@
+//! Sound made on the spot: weather, birds, crickets, and slow plucked music.
+//! Talks to PulseAudio/PipeWire through libpulse-simple, loaded when the game starts.
+use crate::util::Rng;
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Default)]
+pub struct Mix {
+    pub wind: f32,
+    pub rain: f32,
+    pub birds: f32,
+    pub crickets: f32,
+    pub sea: f32,
+    pub fire: f32,
+    pub music: f32,
+    pub effects: f32,
+    pub winter: bool,
+    pub bell: u32,
+    pub stop: bool,
+}
+
+#[repr(C)]
+struct Spec {
+    format: c_int,
+    rate: u32,
+    channels: u8,
+}
+type New = unsafe extern "C" fn(*const c_char, *const c_char, c_int, *const c_char, *const c_char, *const Spec, *const c_void, *const c_void, *mut c_int) -> *mut c_void;
+type Write = unsafe extern "C" fn(*mut c_void, *const c_void, usize, *mut c_int) -> c_int;
+
+const RATE: f32 = 44100.0;
+
+pub fn start() -> Arc<Mutex<Mix>> {
+    let mix = Arc::new(Mutex::new(Mix::default()));
+    let m = mix.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = play(m) {
+            eprintln!("no sound: {e}");
+        }
+    });
+    mix
+}
+
+fn play(mix: Arc<Mutex<Mix>>) -> Result<(), Box<dyn std::error::Error>> {
+    // SAFETY: the signatures match pulse/simple.h, and the library outlives every call.
+    unsafe {
+        let lib = libloading::Library::new("libpulse-simple.so.0")?;
+        let new: libloading::Symbol<New> = lib.get(b"pa_simple_new")?;
+        let write: libloading::Symbol<Write> = lib.get(b"pa_simple_write")?;
+        let spec = Spec { format: 5, rate: RATE as u32, channels: 2 }; // 32-bit float, little endian
+        let (app, name) = (CString::new("Warlords")?, CString::new("Game")?);
+        let mut err = 0;
+        let s = new(std::ptr::null(), app.as_ptr(), 1, std::ptr::null(), name.as_ptr(), &spec, std::ptr::null(), std::ptr::null(), &mut err);
+        if s.is_null() {
+            return Err(format!("could not reach the sound server ({err})").into());
+        }
+        let mut syn = Synth::new();
+        let mut buf = vec![0f32; 1024 * 2];
+        loop {
+            let m = mix.lock().unwrap().clone();
+            if m.stop {
+                return Ok(());
+            }
+            syn.fill(&m, &mut buf);
+            if write(s, buf.as_ptr().cast(), buf.len() * 4, &mut err) < 0 {
+                return Err("the sound server went away".into());
+            }
+        }
+    }
+}
+
+struct Pluck {
+    d: Vec<f32>,
+    i: usize,
+    pan: f32,
+    left: i32,
+    damp: f32,
+}
+struct Chirp {
+    t: f32,
+    len: f32,
+    f: f32,
+    sweep: f32,
+    pan: f32,
+    amp: f32,
+    trill: f32,
+}
+
+pub struct Synth {
+    r: Rng,
+    now: Mix,
+    t: f64,
+    lp: [f32; 6],
+    plucks: Vec<Pluck>,
+    chirps: Vec<Chirp>,
+    next_note: f32,
+    step: i32,
+    phrase: u32,
+    bell: u32,
+    ring: f32,
+    echo: Vec<[f32; 2]>,
+    ei: usize,
+}
+
+impl Synth {
+    pub fn new() -> Synth {
+        Synth { r: Rng::new(77), now: Mix::default(), t: 0.0, lp: [0.0; 6], plucks: vec![], chirps: vec![], next_note: 2.0, step: 4, phrase: 0, bell: 0, ring: 9.0, echo: vec![[0.0; 2]; 26000], ei: 0 }
+    }
+    fn pluck(&mut self, f: f32, amp: f32) {
+        let n = (RATE / f) as usize;
+        let mut last = 0.0;
+        let d = (0..n)
+            .map(|_| {
+                last = last * 0.62 + self.r.range(-1.0, 1.0) * 0.38;
+                last * amp
+            })
+            .collect();
+        let pan = self.r.range(0.3, 0.7);
+        self.plucks.push(Pluck { d, i: 0, pan, left: (RATE * 5.0) as i32, damp: 0.9965 });
+    }
+    pub fn fill(&mut self, m: &Mix, out: &mut [f32]) {
+        let dt = 1.0 / RATE;
+        let block = out.len() as f32 / 2.0 * dt;
+        let ease = 0.05;
+        let n = &mut self.now;
+        for (a, b) in [(&mut n.wind, m.wind), (&mut n.rain, m.rain), (&mut n.birds, m.birds), (&mut n.crickets, m.crickets), (&mut n.sea, m.sea), (&mut n.fire, m.fire), (&mut n.music, m.music), (&mut n.effects, m.effects)] {
+            *a += (b - *a) * ease;
+        }
+        // Slow wandering tune on a five-note scale, darker in winter.
+        self.next_note -= block;
+        if self.next_note <= 0.0 && m.music > 0.01 {
+            let scale: [f32; 5] = if m.winter { [0.0, 3.0, 5.0, 7.0, 10.0] } else { [0.0, 2.0, 4.0, 7.0, 9.0] };
+            let note = |k: i32| 146.83 * 2f32.powf((scale[k.rem_euclid(5) as usize] + 12.0 * k.div_euclid(5) as f32) / 12.0);
+            self.step = (self.step + self.r.below(5) as i32 - 2).clamp(0, 12);
+            let amp = self.r.range(0.22, 0.40);
+            self.pluck(note(self.step), amp);
+            if self.phrase % 4 == 0 {
+                let low = [-5, -3, -2, -5][(self.phrase as usize / 4) % 4];
+                self.pluck(note(low), 0.42);
+            }
+            if self.r.chance(0.22) {
+                self.pluck(note(self.step + 2), amp * 0.7);
+            }
+            self.phrase += 1;
+            self.next_note = if self.phrase % 16 == 0 { self.r.range(6.0, 16.0) } else { *self.r.pick(&[0.55, 0.55, 1.1, 1.1, 1.65]) };
+        }
+        if self.r.chance(m.birds * block * 1.1) {
+            let (f, pan) = (self.r.range(2300.0, 4600.0), self.r.range(0.05, 0.95));
+            let amp = self.r.range(0.01, 0.035);
+            let k = 2 + self.r.below(5);
+            let (sweep, trill) = (self.r.range(-900.0, 1300.0), if self.r.chance(0.4) { 28.0 } else { 0.0 });
+            for i in 0..k {
+                self.chirps.push(Chirp { t: -(i as f32) * self.r.range(0.10, 0.17), len: self.r.range(0.05, 0.12), f: f + self.r.range(-200.0, 200.0), sweep, pan, amp, trill });
+            }
+        }
+        if self.bell != m.bell {
+            self.bell = m.bell;
+            self.ring = 0.0;
+        }
+        for fr in out.chunks_mut(2) {
+            self.t += dt as f64;
+            let t = self.t as f32;
+            let n = self.r.f() * 2.0 - 1.0;
+            let n2 = self.r.f() * 2.0 - 1.0;
+            let (mut l, mut r) = (0.0, 0.0);
+            let gust = 0.55 + 0.3 * (t * 0.23).sin() + 0.15 * (t * 0.61 + 1.0).sin();
+            self.lp[0] += (n - self.lp[0]) * (0.012 + 0.02 * gust);
+            self.lp[1] += (n2 - self.lp[1]) * (0.012 + 0.02 * gust);
+            let w = self.now.wind * gust * 0.35;
+            l += self.lp[0] * w;
+            r += self.lp[1] * w;
+            let surf = (0.5 + 0.5 * (t * 0.55).sin()).powi(2);
+            self.lp[2] += (n - self.lp[2]) * (0.03 + 0.10 * surf);
+            let s = self.lp[2] * self.now.sea * (0.06 + 0.20 * surf);
+            l += s;
+            r += s * 0.8;
+            self.lp[3] += (n2 - self.lp[3]) * 0.45;
+            let rain = (n - self.lp[3]) * self.now.rain * 0.045;
+            l += rain;
+            r += (n2 - self.lp[3] * 0.5) * self.now.rain * 0.04;
+            let cr = (t * 4300.0 * 6.283).sin() * ((t * 31.0).sin().max(0.0)) * ((t * 1.35).sin() > 0.2) as u8 as f32;
+            let cr2 = (t * 3900.0 * 6.283).sin() * ((t * 27.0).sin().max(0.0)) * ((t * 0.97 + 2.0).sin() > 0.1) as u8 as f32;
+            l += cr * self.now.crickets * 0.008;
+            r += cr2 * self.now.crickets * 0.008;
+            if self.now.fire > 0.01 {
+                if self.r.chance(0.00035) {
+                    self.lp[4] = self.r.range(0.2, 1.0);
+                }
+                self.lp[4] *= 0.992;
+                let c = n * self.lp[4] * self.now.fire * 0.10 + self.lp[0] * self.now.fire * 0.25;
+                l += c;
+                r += c * 0.9;
+            }
+            for c in &mut self.chirps {
+                c.t += dt;
+                if c.t > 0.0 && c.t < c.len {
+                    let k = c.t / c.len;
+                    let v = ((c.f + c.sweep * k * 0.5) * c.t * 6.283 + (c.trill * c.t * 6.283).sin() * 2.0).sin() * (k * 3.1416).sin() * c.amp;
+                    l += v * (1.0 - c.pan);
+                    r += v * c.pan;
+                }
+            }
+            let (mut ml, mut mr) = (0.0, 0.0);
+            for p in &mut self.plucks {
+                let j = (p.i + 1) % p.d.len();
+                let v = p.d[p.i];
+                p.d[p.i] = (v + p.d[j]) * 0.5 * p.damp;
+                p.i = j;
+                p.left -= 1;
+                ml += v * (1.0 - p.pan);
+                mr += v * p.pan;
+            }
+            if self.ring < 6.0 {
+                self.ring += dt;
+                let b: f32 = [(1.0, 1.0), (2.0, 0.6), (2.4, 0.4), (3.0, 0.25), (4.5, 0.15)].iter().map(|(h, a)| (self.ring * 392.0 * h * 6.283).sin() * a * (-self.ring * (0.7 + h * 0.5)).exp()).sum();
+                l += b * 0.05 * self.now.effects;
+                r += b * 0.05 * self.now.effects;
+            }
+            let e = self.echo[self.ei];
+            let k = (self.ei + 9100) % self.echo.len();
+            let e2 = self.echo[k];
+            let wet = [e[1] * 0.42 + e2[0] * 0.18, e[0] * 0.42 + e2[1] * 0.18];
+            self.lp[5] += (wet[0] - self.lp[5]) * 0.4;
+            self.echo[self.ei] = [ml * 0.6 + self.lp[5] * 0.8, mr * 0.6 + wet[1] * 0.75];
+            self.ei = (self.ei + 1) % self.echo.len();
+            l += (ml + wet[0]) * self.now.music;
+            r += (mr + wet[1]) * self.now.music;
+            fr[0] = (l * 1.2).tanh();
+            fr[1] = (r * 1.2).tanh();
+        }
+        self.plucks.retain(|p| p.left > 0);
+        self.chirps.retain(|c| c.t < c.len);
+    }
+}

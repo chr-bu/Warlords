@@ -1,0 +1,801 @@
+//! Captains, their followers, and the slow contest for hearts.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Posture { Gentle, Firm, Fierce }
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Deed { Visit, WinOver, Muster, Provision, Gift, Settle }
+
+#[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
+pub enum Order {
+    Hold,
+    Go(Vec2),
+    Village(u16, Deed),
+    Attack(u32),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Host {
+    pub id: u32,
+    pub realm: u8,
+    pub captain: Pid,
+    pub members: Vec<Pid>,
+    pub food: f32,
+    pub posture: Posture,
+    pub order: Order,
+    pub pos: Vec2,
+    pub yaw: f32,
+    pub path: Vec<Vec2>,
+    pub trail: VecDeque<Vec2>,
+    pub fighting: bool,
+    pub strength0: usize,
+    /// Villagers defending their home; they go back to it afterwards.
+    pub militia: Option<u16>,
+    pub think: f32,
+    pub note: String,
+    pub halted: f32,
+}
+
+impl Host {
+    pub fn size(&self) -> usize {
+        self.members.len() + 1
+    }
+    pub fn describe(&self, s: &Sim) -> String {
+        match self.order {
+            Order::Hold if !self.note.is_empty() => self.note.clone(),
+            Order::Hold => "Awaiting your word.".into(),
+            Order::Go(_) => "On the march.".into(),
+            Order::Attack(h) => match s.host(h) {
+                Some(h) => format!("Pursuing {}.", s.p(h.captain).name),
+                None => "Regrouping.".into(),
+            },
+            Order::Village(v, d) => {
+                let n = &s.villages[v as usize].name;
+                if !self.path.is_empty() {
+                    return format!("Marching to {n}.");
+                }
+                match d {
+                    Deed::WinOver => format!("Winning over {n}."),
+                    _ => format!("At {n}."),
+                }
+            }
+        }
+    }
+}
+
+impl Sim {
+    pub fn host(&self, id: u32) -> Option<&Host> {
+        self.hosts.iter().find(|h| h.id == id)
+    }
+    pub fn host_mut(&mut self, id: u32) -> Option<&mut Host> {
+        self.hosts.iter_mut().find(|h| h.id == id)
+    }
+    pub fn holdings(&self, realm: u8) -> usize {
+        self.villages.iter().filter(|v| v.realm == realm).count()
+    }
+    pub fn captain_limit(&self, realm: u8) -> usize {
+        (1 + self.holdings(realm) / 2).min(6)
+    }
+    pub fn captains(&self, realm: u8) -> usize {
+        self.hosts.iter().filter(|h| h.realm == realm && h.militia.is_none()).count()
+    }
+
+    fn new_host(&mut self, realm: u8, captain: Pid) -> u32 {
+        let id = self.ticks as u32 * 8 + self.hosts.iter().filter(|h| h.id / 8 == self.ticks as u32).count() as u32;
+        let id = (id..).find(|i| self.host(*i).is_none()).unwrap();
+        let c = self.villages[self.p(captain).village as usize].c;
+        let pos = c + vec2(4.5, 0.0);
+        self.hosts.push(Host {
+            id,
+            realm,
+            captain,
+            members: vec![],
+            food: 0.0,
+            posture: Posture::Gentle,
+            order: Order::Hold,
+            pos,
+            yaw: 0.0,
+            path: vec![],
+            trail: VecDeque::from([pos]),
+            fighting: false,
+            strength0: 1,
+            militia: None,
+            think: 20.0,
+            note: String::new(),
+            halted: 0.0,
+        });
+        self.enlist(id, captain);
+        self.host_mut(id).unwrap().members.clear();
+        id
+    }
+
+    fn enlist(&mut self, host: u32, id: Pid) {
+        if self.p(id).inside {
+            let d = self.buildings[self.p(id).home as usize].door();
+            let p = self.pm(id);
+            p.pos = d;
+            p.prev = d;
+        }
+        if self.p(id).afloat {
+            let at = self.villages[self.p(id).village as usize].jetty.map_or(self.p(id).pos, |j| j.0);
+            let p = self.pm(id);
+            p.pos = at;
+            p.prev = at;
+        }
+        let p = self.pm(id);
+        p.inside = false;
+        p.afloat = false;
+        p.carry = Item::None;
+        p.path.clear();
+        p.host = Some(host);
+        p.task = Task { kind: Kind::March, doing: true, t: 1.0, r: 0 };
+        self.host_mut(host).unwrap().members.push(id);
+    }
+
+    pub fn raise_captain(&mut self, v: usize, realm: u8) -> Option<u32> {
+        let day = self.day;
+        let ids = self.villages[v].folk.clone();
+        let best = ids.into_iter().filter(|&i| {
+            let p = self.p(i);
+            let a = p.age(day);
+            p.host.is_none() && (20.0..52.0).contains(&a) && p.health > 70.0
+        }).max_by(|&a, &b| {
+            let f = |i: Pid| {
+                let p = self.p(i);
+                p.skill * 3.0 + if p.is(Trait::Brave) { 3.0 } else { 0.0 } + if p.is(Trait::Kind) { 1.0 } else { 0.0 } - if p.is(Trait::Timid) { 3.0 } else { 0.0 }
+            };
+            f(a).total_cmp(&f(b))
+        })?;
+        let h = self.new_host(realm, best);
+        self.pm(best).captain = true;
+        let (n, vn, at) = (self.p(best).full(), self.villages[v].name.clone(), self.p(best).pos);
+        self.pm(best).remember(day, "Was named a captain.");
+        self.tell(What::Rule, at, Some(best), realm, format!("{n} of {vn} is now a captain."));
+        self.host_mut(h).unwrap().food = 12.0;
+        Some(h)
+    }
+
+    /// Ask a village for followers. Returns how many came.
+    pub fn muster(&mut self, host: u32, v: usize, count: usize) -> usize {
+        let day = self.day;
+        let mut c: Vec<(f32, Pid)> = self.villages[v].folk.iter().filter_map(|&i| {
+            let p = self.p(i);
+            let a = p.age(day);
+            if p.host.is_some() || !(16.0..56.0).contains(&a) || p.health < 70.0 || p.job == Job::Keeper {
+                return None;
+            }
+            let kids = p.children.iter().filter(|&&c| self.p(c).age(day) < 12.0).count() as f32;
+            let w = if p.is(Trait::Brave) { 3.0 } else { 0.0 } - if p.is(Trait::Timid) { 3.0 } else { 0.0 } - kids * 0.8 + if p.spouse.is_none() { 1.5 } else { 0.0 } + (i.wrapping_mul(2654435761) >> 24) as f32 / 160.0;
+            Some((w, i))
+        }).collect();
+        c.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let cap = self.host(host).map(|h| h.captain).unwrap_or(0);
+        let cn = self.p(cap).full();
+        let mut n = 0;
+        for (_, i) in c.into_iter().take(count) {
+            self.enlist(host, i);
+            self.pm(i).remember(day, format!("Left home to follow {cn}."));
+            n += 1;
+        }
+        if let Some(h) = self.host_mut(host) {
+            h.food += n as f32 * 1.5;
+            h.strength0 = h.size();
+        }
+        n
+    }
+
+    pub fn leave_host(&mut self, id: Pid) {
+        let Some(h) = self.p(id).host else { return };
+        self.pm(id).host = None;
+        self.pm(id).task = Task { kind: Kind::Idle, doing: true, t: 0.5, r: 0 };
+        let was_captain = self.p(id).captain;
+        self.pm(id).captain = false;
+        let Some(host) = self.host_mut(h) else { return };
+        host.members.retain(|&m| m != id);
+        if was_captain && host.captain == id {
+            // The most seasoned follower steps up, or the host goes home.
+            let next = self.host(h).unwrap().members.iter().copied().max_by(|&a, &b| self.p(a).skill.total_cmp(&self.p(b).skill));
+            match next {
+                Some(n) if self.host(h).unwrap().militia.is_none() => {
+                    let host = self.host_mut(h).unwrap();
+                    host.captain = n;
+                    host.members.retain(|&m| m != n);
+                    let (name, at, realm) = (self.p(n).full(), self.p(n).pos, self.host(h).unwrap().realm);
+                    let day = self.day;
+                    self.pm(n).captain = true;
+                    self.pm(n).remember(day, "Took up the captain's banner.");
+                    self.tell(What::Rule, at, Some(n), realm, format!("{name} takes up the captain's banner."));
+                }
+                _ => self.disband(h),
+            }
+        }
+    }
+
+    pub fn disband(&mut self, h: u32) {
+        let Some(i) = self.hosts.iter().position(|x| x.id == h) else { return };
+        let host = self.hosts.remove(i);
+        let day = self.day;
+        for &m in host.members.iter().chain([&host.captain]) {
+            let militia = host.militia.is_some();
+            let p = self.pm(m);
+            if p.dead.is_some() {
+                continue;
+            }
+            p.host = None;
+            p.captain = false;
+            p.task = Task { kind: Kind::Idle, doing: true, t: 0.3 + (m % 10) as f32 * 0.2, r: 0 };
+            if !militia {
+                p.remember(day, "Came home from the marches.");
+                p.mood = (p.mood + 10.0).min(100.0);
+            }
+        }
+    }
+
+    pub fn order(&mut self, id: u32, o: Order) {
+        let to = match o {
+            Order::Hold => None,
+            Order::Go(p) => Some(p),
+            Order::Village(v, _) => {
+                let v = &self.villages[v as usize];
+                let from = self.host(id).map_or(v.c, |h| h.pos);
+                Some(v.c + (from - v.c).normalize_or(Vec2::X) * 4.5)
+            }
+            Order::Attack(t) => self.host(t).map(|h| h.pos),
+        };
+        let Some(h) = self.host(id) else { return };
+        let from = h.pos;
+        let path = match to {
+            Some(t) => match self.world.path(&mut self.search, from, t, false) {
+                Some(mut p) => {
+                    p.reverse();
+                    p
+                }
+                None => {
+                    self.host_mut(id).unwrap().note = "There is no way through by land.".into();
+                    return;
+                }
+            },
+            None => vec![],
+        };
+        let h = self.host_mut(id).unwrap();
+        h.path = path;
+        h.order = o;
+        h.note.clear();
+        h.halted = 0.0;
+    }
+
+    // ----------------------------------------------------------------- tick
+    pub fn tick_hosts(&mut self) {
+        let mut i = 0;
+        while i < self.hosts.len() {
+            let id = self.hosts[i].id;
+            self.tick_host(id);
+            if self.hosts.get(i).is_some_and(|h| h.id == id) {
+                i += 1;
+            }
+        }
+        // Nobody is ever out of the game: friends always gather again.
+        if self.ticks % 400 == 0 {
+            if self.captains(PLAYER) == 0 {
+                let v = (0..self.villages.len()).max_by(|&a, &b| {
+                    let s = |v: usize| self.villages[v].hearts[1] + if self.villages[v].realm == PLAYER { 200.0 } else if self.villages[v].realm == 0 { 60.0 } else { 0.0 };
+                    s(a).total_cmp(&s(b))
+                });
+                if let Some(v) = v {
+                    if let Some(h) = self.raise_captain(v, PLAYER) {
+                        self.muster(h, v, 6);
+                    }
+                }
+            }
+            if !self.won && self.holdings(PLAYER) * 3 >= self.villages.len() * 2 {
+                self.won = true;
+                let c = self.villages.iter().find(|v| v.realm == PLAYER).unwrap().c;
+                self.tell(What::Rule, c, None, PLAYER, "The balance has tipped: the land is yours, and at peace.".into());
+            }
+        }
+    }
+
+    fn tick_host(&mut self, id: u32) {
+        let Some(hi) = self.hosts.iter().position(|h| h.id == id) else { return };
+        self.hosts[hi].halted += DT;
+        // Captain moves along the path, dropping a trail for the column.
+        let mut pace = 2.5;
+        {
+            let h = &self.hosts[hi];
+            let lag = h.members.iter().filter(|&&m| (self.p(m).pos - h.pos).length() > 26.0).count();
+            if lag * 3 > h.members.len() {
+                pace *= 0.35;
+            }
+        }
+        let slope = self.world.slope(self.hosts[hi].pos).min(0.8);
+        let h = &mut self.hosts[hi];
+        if !h.fighting {
+            if let Some(&n) = h.path.last() {
+                let d = n - h.pos;
+                let s = pace * DT * (1.0 - slope * 0.4);
+                if d.length() <= s {
+                    h.pos = n;
+                    h.path.pop();
+                } else {
+                    let d = d.normalize();
+                    h.pos += d * s;
+                    h.yaw = turn(h.yaw, d.x.atan2(d.y), DT * 4.0);
+                }
+                h.halted = 0.0;
+                if h.trail.front().is_none_or(|t| (*t - h.pos).length() > 0.8) {
+                    h.trail.push_front(h.pos);
+                    h.trail.truncate(140);
+                }
+                if h.path.is_empty() {
+                    self.arrived(id);
+                }
+            }
+        }
+        let Some(hi) = self.hosts.iter().position(|h| h.id == id) else { return };
+        if self.hosts[hi].fighting {
+            self.fight(id);
+        } else {
+            self.keep_ranks(hi);
+        }
+        if (self.ticks + id as u64) % 20 == 0 {
+            self.host_second(id);
+        }
+    }
+
+    fn keep_ranks(&mut self, hi: usize) {
+        let h = &self.hosts[hi];
+        let (cap, pos, yaw, marching) = (h.captain, h.pos, h.yaw, !h.path.is_empty());
+        let near_v = self.villages.iter().find(|v| (v.c - pos).length() < 16.0).map(|v| v.c);
+        let mut moves = Vec::with_capacity(h.members.len() + 1);
+        let cp = if marching { pos } else { pos + vec2(1.9, 0.0) };
+        moves.push((cap, cp, if marching { yaw } else { -1.57 }, true));
+        for (i, &m) in h.members.iter().enumerate() {
+            let (to, face);
+            if marching {
+                let k = (3 + (i / 2) * 2).min(h.trail.len().saturating_sub(1));
+                let t = h.trail[k];
+                let ahead = h.trail[k.saturating_sub(2)];
+                let d = (ahead - t).normalize_or(vec2(yaw.sin(), yaw.cos()));
+                to = t + d.perp() * if i % 2 == 0 { 0.65 } else { -0.65 };
+                face = d.x.atan2(d.y);
+            } else {
+                // Rings round the campfire.
+                let c = near_v.unwrap_or(pos);
+                let (ring, n, k) = if i < 10 { (2.6, 10, i) } else if i < 28 { (4.4, 18, i - 10) } else { (6.2 + ((i - 28) / 30) as f32 * 1.7, 30, (i - 28) % 30) };
+                let ring = if near_v.is_some() { ring + 2.6 } else { ring };
+                let a = k as f32 / n as f32 * 6.283 + ring;
+                to = c + Vec2::from_angle(a) * ring;
+                face = (c.x - to.x).atan2(c.y - to.y);
+            }
+            moves.push((m, to, face, false));
+        }
+        for (m, to, face, lead) in moves {
+            self.step_member(m, to, face, lead);
+        }
+    }
+
+    fn step_member(&mut self, m: Pid, to: Vec2, face: f32, lead: bool) {
+        let pos = self.p(m).pos;
+        let d = to - pos;
+        let dist = d.length();
+        let mut target = to;
+        if dist > 14.0 {
+            // Far from the column: find a proper way there.
+            let stale = self.p(m).path.first().is_none_or(|e| (*e - to).length() > 12.0);
+            if stale && (self.ticks + m as u64) % 40 == 0 {
+                if !self.walk_to(m, to) {
+                    self.pm(m).path.clear();
+                }
+            }
+            let p = self.pm(m);
+            while let Some(&n) = p.path.last() {
+                if (n - pos).length() < 0.7 {
+                    p.path.pop();
+                } else {
+                    target = n;
+                    break;
+                }
+            }
+        } else {
+            self.pm(m).path.clear();
+        }
+        let d = target - pos;
+        let l = d.length();
+        let sp = if lead { 6.0 } else if dist > 6.0 { 3.3 } else { 2.7 };
+        let s = sp * DT;
+        let p = self.pm(m);
+        if l > 0.12 {
+            let dir = d / l;
+            p.pos += dir * s.min(l);
+            p.yaw = turn(p.yaw, dir.x.atan2(dir.y), DT * 8.0);
+        } else {
+            p.yaw = turn(p.yaw, face, DT * 5.0);
+        }
+        let np = p.pos;
+        if (self.ticks + m as u64) % 8 == 0 && l > 0.12 {
+            self.world.tread(np, 0.005);
+        }
+    }
+
+    fn arrived(&mut self, id: u32) {
+        let Some(h) = self.host(id) else { return };
+        let (realm, posture, order, cap) = (h.realm, h.posture, h.order, h.captain);
+        let k = posture as usize;
+        match order {
+            Order::Village(v, deed) => {
+                let v = v as usize;
+                let own = self.villages[v].realm == realm;
+                let vn = self.villages[v].name.clone();
+                let friendly = own || self.villages[v].hearts[realm as usize] > 40.0;
+                match deed {
+                    Deed::WinOver if !own => return, // handled every second
+                    Deed::Muster => {
+                        let able = self.villages[v].folk.iter().filter(|&&p| (16.0..56.0).contains(&self.p(p).age(self.day)) && self.p(p).host.is_none()).count();
+                        if !friendly && posture == Posture::Gentle {
+                            self.note(id, format!("Nobody in {vn} would leave home for a stranger."));
+                        } else {
+                            let ask = (able as f32 * [0.14, 0.27, 0.45][k]).ceil() as usize;
+                            let n = self.muster(id, v, ask);
+                            self.sour(v, realm, [2.0, 9.0, 22.0][k]);
+                            self.note(id, format!("{n} joined from {vn}."));
+                        }
+                    }
+                    Deed::Provision => {
+                        if !friendly && posture == Posture::Gentle {
+                            self.note(id, format!("{vn} politely keeps its barn shut."));
+                        } else {
+                            let size = self.host(id).unwrap().size() as f32;
+                            let have = self.host(id).unwrap().food;
+                            let t = (self.villages[v].food * [0.15, 0.35, 0.7][k]).min((size * 12.0 + 30.0 - have).max(0.0));
+                            self.villages[v].food -= t;
+                            self.host_mut(id).unwrap().food += t;
+                            self.sour(v, realm, [1.0, 7.0, 20.0][k]);
+                            self.note(id, format!("Took {t:.0} food from {vn}."));
+                        }
+                    }
+                    Deed::Gift => {
+                        let size = self.host(id).unwrap().size() as f32;
+                        let have = self.host(id).unwrap().food;
+                        let g = (have - size * 1.5).max(0.0);
+                        self.host_mut(id).unwrap().food -= g;
+                        self.villages[v].food += g;
+                        let w = (g / self.villages[v].folk.len().max(1) as f32 * 32.0).min(35.0);
+                        let h = &mut self.villages[v].hearts[realm as usize];
+                        *h = (*h + w).min(100.0);
+                        self.note(id, if g < 1.0 { "Nothing to spare for a gift.".into() } else { format!("{vn} was glad of {g:.0} food.") });
+                    }
+                    Deed::Settle => {
+                        let f = self.host(id).unwrap().food;
+                        self.villages[v].food += f;
+                        let (n, at) = (self.p(cap).full(), self.villages[v].c);
+                        self.tell(What::Rule, at, Some(cap), realm, format!("{n}'s followers have gone home to their families."));
+                        self.disband(id);
+                        return;
+                    }
+                    _ => {}
+                }
+                if let Some(h) = self.host_mut(id) {
+                    h.order = Order::Hold;
+                }
+            }
+            Order::Attack(_) => {}
+            _ => {
+                if let Some(h) = self.host_mut(id) {
+                    h.order = Order::Hold;
+                }
+            }
+        }
+    }
+
+    fn note(&mut self, id: u32, s: String) {
+        if let Some(h) = self.host_mut(id) {
+            h.note = s;
+        }
+    }
+    fn sour(&mut self, v: usize, realm: u8, k: f32) {
+        let h = &mut self.villages[v].hearts[realm as usize];
+        *h = (*h - k).max(0.0);
+        for i in 0..self.villages[v].folk.len() {
+            let p = self.villages[v].folk[i];
+            self.pm(p).mood = (self.p(p).mood - k * 0.6).max(0.0);
+        }
+    }
+
+    pub fn defenders(&self, v: usize) -> f32 {
+        let vil = &self.villages[v];
+        let able = vil.folk.iter().filter(|&&p| self.p(p).host.is_none() && (16.0..56.0).contains(&self.p(p).age(self.day))).count() as f32;
+        able * 0.4 * (0.25 + 0.75 * vil.hearts[vil.realm as usize] / 100.0)
+    }
+
+    fn change_hands(&mut self, v: usize, realm: u8, by: Pid, how: &str) {
+        let old = self.villages[v].realm;
+        let vil = &mut self.villages[v];
+        vil.realm = realm;
+        vil.hearts[old as usize] *= 0.4;
+        vil.hearts[realm as usize] = vil.hearts[realm as usize].max(62.0);
+        let (n, c) = (vil.name.clone(), vil.c);
+        let folk = vil.folk.clone();
+        let day = self.day;
+        let who = if realm == PLAYER { "you".to_string() } else { REALM_NAMES[realm as usize].replace("The", "the") };
+        for p in folk {
+            if self.p(p).age(day) > 8.0 {
+                self.pm(p).remember(day, format!("{n} came under {}.", if realm == PLAYER { "a new lord" } else { &who }));
+            }
+        }
+        // If either side is the player, they will want to know.
+        let tell_to = if old == PLAYER { PLAYER } else { realm };
+        self.tell(What::Rule, c, Some(by), tell_to, format!("{n} {how} {who}."));
+        self.buildings_dirty = true;
+    }
+
+    fn host_second(&mut self, id: u32) {
+        let Some(h) = self.host(id) else { return };
+        let (realm, posture, order, cap, pos) = (h.realm, h.posture, h.order, h.captain, h.pos);
+        let size = h.size() as f32;
+        let militia = h.militia;
+        let marching = !h.path.is_empty();
+        let near = self.villages.iter().position(|v| (v.c - pos).length() < 24.0);
+        // Meals.
+        if militia.is_none() {
+            let eat = size * 0.8 / DAY;
+            let own = near.filter(|&v| self.villages[v].realm == realm);
+            if let Some(v) = own.filter(|&v| self.villages[v].food > 10.0) {
+                self.villages[v].food -= eat;
+            } else {
+                let hm = self.host_mut(id).unwrap();
+                hm.food = (hm.food - eat).max(0.0);
+                if hm.food <= 0.0 && self.rng.chance(0.02) {
+                    if let Some(&m) = self.host(id).unwrap().members.last() {
+                        self.leave_host(m);
+                        let day = self.day;
+                        self.pm(m).remember(day, "Went home hungry from the marches.");
+                        self.note(id, "We are out of food. People are drifting home.".into());
+                    }
+                }
+            }
+        }
+        // Winning a village over.
+        if let (Order::Village(v, Deed::WinOver), false) = (order, marching) {
+            let v = v as usize;
+            if self.villages[v].realm == realm {
+                self.host_mut(id).unwrap().order = Order::Hold;
+                self.note(id, format!("{} is with us.", self.villages[v].name.clone()));
+                return;
+            }
+            let guard = self.defenders(v);
+            let vil = &mut self.villages[v];
+            let own = vil.realm as usize;
+            match posture {
+                Posture::Gentle => {
+                    let k = 0.42 + (size / 40.0).min(0.3);
+                    vil.hearts[realm as usize] += k;
+                    vil.hearts[own] = (vil.hearts[own] - k * 0.45).max(0.0);
+                }
+                Posture::Firm => {
+                    if size > guard {
+                        vil.hearts[realm as usize] += 1.0;
+                        vil.hearts[own] = (vil.hearts[own] - 1.5).max(0.0);
+                    } else {
+                        let n = vil.name.clone();
+                        self.host_mut(id).unwrap().order = Order::Hold;
+                        self.note(id, format!("{n} laughed at our numbers."));
+                        return;
+                    }
+                }
+                Posture::Fierce => {
+                    if !self.hosts.iter().any(|m| m.militia == Some(v as u16)) {
+                        self.rise(v, id);
+                    }
+                    return;
+                }
+            }
+            let vil = &self.villages[v];
+            let (mine, theirs) = (vil.hearts[realm as usize], vil.hearts[own]);
+            if mine > 45.0 && mine > theirs + 5.0 {
+                self.change_hands(v, realm, cap, if posture == Posture::Gentle { "gladly joined" } else { "yielded to" });
+                if let Some(h) = self.host_mut(id) {
+                    h.order = Order::Hold;
+                }
+            }
+        }
+        // Meeting an enemy.
+        if let Order::Attack(t) = order {
+            match self.host(t).map(|e| e.pos) {
+                None => {
+                    self.host_mut(id).unwrap().order = Order::Hold;
+                    if militia.is_some() {
+                        return self.disband(id);
+                    }
+                }
+                Some(e) => {
+                    if (e - pos).length() < 11.0 {
+                        for x in [id, t] {
+                            let h = self.host_mut(x).unwrap();
+                            if !h.fighting {
+                                h.fighting = true;
+                                h.strength0 = h.size();
+                                h.path.clear();
+                            }
+                        }
+                        self.host_mut(t).unwrap().order = Order::Attack(id);
+                    } else if !self.host(id).unwrap().fighting && (self.ticks / 20) % 4 == 0 {
+                        self.order(id, Order::Attack(t));
+                    }
+                }
+            }
+        }
+        if militia.is_some() && !self.host(id).is_some_and(|h| matches!(h.order, Order::Attack(_))) {
+            return self.disband(id);
+        }
+        if realm != PLAYER && militia.is_none() {
+            self.rival(id);
+        }
+    }
+
+    /// Villagers take up arms against a fierce host.
+    fn rise(&mut self, v: usize, foe: u32) {
+        let n = self.defenders(v).ceil() as usize;
+        let own = self.villages[v].realm;
+        let day = self.day;
+        let lead = self.villages[v].folk.iter().copied().filter(|&p| self.p(p).host.is_none() && (18.0..56.0).contains(&self.p(p).age(day))).max_by(|&a, &b| self.p(a).skill.total_cmp(&self.p(b).skill));
+        let (Some(lead), true) = (lead, n > 1) else {
+            let cap = self.host(foe).unwrap().captain;
+            let r = self.host(foe).unwrap().realm;
+            return self.change_hands(v, r, cap, "was seized by");
+        };
+        let h = self.new_host(own, lead);
+        self.host_mut(h).unwrap().militia = Some(v as u16);
+        self.muster_militia(h, v, n);
+        let (c, name) = (self.villages[v].c, self.villages[v].name.clone());
+        self.host_mut(h).unwrap().pos = c;
+        self.host_mut(h).unwrap().order = Order::Attack(foe);
+        let fr = self.host(foe).unwrap().realm;
+        self.tell(What::Clash, c, Some(lead), if own == PLAYER { own } else { fr }, format!("The people of {name} have taken up arms."));
+    }
+
+    fn muster_militia(&mut self, h: u32, v: usize, n: usize) {
+        let day = self.day;
+        let c: Vec<Pid> = self.villages[v].folk.iter().copied().filter(|&p| self.p(p).host.is_none() && (16.0..56.0).contains(&self.p(p).age(day)) && !self.p(p).is(Trait::Timid)).take(n).collect();
+        for p in c {
+            self.enlist(h, p);
+        }
+        let hm = self.host_mut(h).unwrap();
+        hm.strength0 = hm.size();
+    }
+
+    fn fight(&mut self, id: u32) {
+        let h = self.host(id).unwrap();
+        let Order::Attack(foe) = h.order else {
+            self.host_mut(id).unwrap().fighting = false;
+            return;
+        };
+        let Some(e) = self.host(foe) else {
+            let hm = self.host_mut(id).unwrap();
+            hm.fighting = false;
+            hm.order = Order::Hold;
+            return;
+        };
+        let enemies: Vec<(Pid, Vec2)> = e.members.iter().chain([&e.captain]).map(|&m| (m, self.p(m).pos)).collect();
+        let ours: Vec<Pid> = h.members.iter().copied().chain([h.captain]).collect();
+        let fierce = h.posture == Posture::Fierce || e.posture == Posture::Fierce;
+        let trained = if h.militia.is_some() { 0.8 } else { 1.1 };
+        let mut hits = vec![];
+        for &m in &ours {
+            let p = self.p(m);
+            let Some(&(t, tp)) = enemies.iter().min_by(|a, b| (a.1 - p.pos).length_squared().total_cmp(&(b.1 - p.pos).length_squared())) else { break };
+            let d = tp - p.pos;
+            let l = d.length();
+            let brave = if p.is(Trait::Brave) { 1.25 } else { 1.0 };
+            let swing = (self.ticks + m as u64 * 7) % 24 == 0;
+            let q = self.pm(m);
+            q.task.kind = Kind::Fight;
+            q.yaw = turn(q.yaw, d.x.atan2(d.y), DT * 9.0);
+            if l > 1.25 {
+                q.pos += d / l * 2.6 * DT;
+            } else if swing {
+                hits.push((t, self.rng.range(4.0, 17.0) * trained * brave));
+            }
+        }
+        let at = self.host(id).unwrap().pos;
+        for (t, dmg) in hits {
+            let p = self.pm(t);
+            p.health -= dmg;
+            if p.health < 25.0 && p.host == Some(foe) {
+                if self.rng.chance(if fierce { 0.25 } else { 0.07 }) {
+                    self.die(t, "in a skirmish");
+                } else {
+                    self.pm(t).health = 26.0;
+                    self.leave_host(t);
+                    let day = self.day;
+                    self.pm(t).remember(day, "Was wounded in a skirmish, and lived.");
+                    self.send_home(t, Kind::Limp, 1.0);
+                }
+            }
+        }
+        let Some(e) = self.host(foe) else { return self.after_fight(id, None, at) };
+        if e.size() * 5 < e.strength0 * 2 || e.size() <= 2 {
+            self.after_fight(id, Some(foe), at);
+        }
+    }
+
+    fn after_fight(&mut self, id: u32, loser: Option<u32>, at: Vec2) {
+        let Some(h) = self.host(id) else { return };
+        let (realm, cap, mine) = (h.realm, h.captain, h.militia);
+        let lost_v = loser.and_then(|l| self.host(l)).and_then(|l| l.militia);
+        let cn = self.p(cap).full();
+        for m in self.host(id).unwrap().members.clone().into_iter().chain([cap]) {
+            self.pm(m).task.kind = Kind::March;
+        }
+        let hm = self.host_mut(id).unwrap();
+        hm.fighting = false;
+        hm.order = Order::Hold;
+        hm.path.clear();
+        hm.trail.clear();
+        hm.trail.push_front(at);
+        if let Some(l) = loser.and_then(|l| self.host(l)) {
+            let (lr, lid, ln) = (l.realm, l.id, self.p(l.captain).full());
+            let to = if lr == PLAYER || realm == PLAYER { PLAYER } else { realm };
+            self.tell(What::Clash, at, Some(cap), to, format!("{cn} drove off {ln}."));
+            self.disband(lid);
+        }
+        if let Some(v) = lost_v {
+            self.change_hands(v as usize, realm, cap, "was taken by");
+            self.sour(v as usize, realm, 8.0);
+        }
+        if mine.is_some() {
+            self.disband(id);
+        }
+    }
+
+    // ----------------------------------------------------------------- rivals
+    fn rival(&mut self, id: u32) {
+        let h = self.host_mut(id).unwrap();
+        h.think -= 1.0;
+        if h.think > 0.0 || h.fighting || !h.path.is_empty() || !matches!(h.order, Order::Hold) {
+            return;
+        }
+        h.think = 240.0;
+        let (realm, pos, size, food) = (h.realm, h.pos, h.size(), h.food);
+        self.host_mut(id).unwrap().think += self.rng.range(0.0, 140.0);
+        let near = |s: &Self, f: &dyn Fn(usize) -> bool| {
+            (0..s.villages.len()).filter(|&v| f(v) && s.world.connected(pos, s.villages[v].c)).min_by(|&a, &b| (s.villages[a].c - pos).length().total_cmp(&(s.villages[b].c - pos).length()))
+        };
+        let home = near(self, &|v| self.villages[v].realm == realm);
+        let temper = if realm == 2 && self.rivals == Rivals::Contested { Posture::Firm } else { Posture::Gentle };
+        self.host_mut(id).unwrap().posture = temper;
+        if size < 9 {
+            if let Some(v) = home {
+                return self.order(id, Order::Village(v as u16, Deed::Muster));
+            }
+        }
+        if food < size as f32 * 3.0 {
+            if let Some(v) = home {
+                return self.order(id, Order::Village(v as u16, Deed::Provision));
+            }
+        }
+        if self.captains(realm) < self.captain_limit(realm).min(3) && self.rng.chance(0.3) {
+            if let Some(v) = home {
+                if let Some(n) = self.raise_captain(v, realm) {
+                    self.muster(n, v, 6);
+                }
+            }
+        }
+        let contested = self.rivals == Rivals::Contested;
+        let most = self.villages.len() * 2 / 7;
+        if self.holdings(realm) >= most || self.rng.chance(0.55) {
+            // Content for now: ride the bounds.
+            if let Some(v) = home {
+                self.order(id, Order::Village(v as u16, Deed::Visit));
+            }
+            return;
+        }
+        let goal = near(self, &|v| {
+            let r = self.villages[v].realm;
+            r == 0 || (contested && r != realm && self.villages[v].hearts[r as usize] < 50.0)
+        });
+        if let Some(v) = goal {
+            self.order(id, Order::Village(v as u16, Deed::WinOver));
+        }
+    }
+}

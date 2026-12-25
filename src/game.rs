@@ -1,0 +1,437 @@
+//! What the player is doing: camera, selection, orders, saving.
+use crate::gfx::scene::{Camera, Decor};
+use crate::sim::*;
+use crate::util::*;
+use glam::{Mat4, Vec2, Vec3, vec2, vec3, vec4};
+use std::path::PathBuf;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Sel {
+    None,
+    Person(Pid),
+    House(u32),
+    Village(usize),
+    Host(u32),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Title,
+    Play,
+    Menu,
+}
+
+pub struct Game {
+    pub sim: Sim,
+    pub decor: Decor,
+    pub cam: Camera,
+    pub goal: Camera,
+    pub vp: Mat4,
+    pub eye: Vec3,
+    pub size: Vec2,
+    pub sel: Sel,
+    pub active: Option<u32>,
+    pub follow: bool,
+    pub speed: f32,
+    pub paused: bool,
+    pub acc: f32,
+    pub mode: Mode,
+    pub all_news: bool,
+    pub news: bool,
+    pub help: bool,
+    pub borders: bool,
+    pub ask: Option<(usize, Vec2)>, // village the player right-clicked, and where
+    pub toast: Option<(String, f32)>,
+    pub ping: Option<(Vec2, f32)>,
+    pub won_seen: bool,
+    pub fresh_land: bool, // the renderer must reload the ground
+    pub splat_age: f32,
+    pub since_save: f32,
+    pub new_seed: u32,
+    pub new_rivals: Rivals,
+    pub mini: Option<egui::TextureHandle>,
+    pub quit: bool,
+    pub music: bool,
+    pub sound: bool,
+    pub scale: f32,
+    pub seen: usize,
+}
+
+const MAGIC: &[u8; 8] = b"WARLRD01";
+
+pub fn save_path() -> PathBuf {
+    let base = std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or(".".into())).join(".local/share"));
+    base.join("warlords/land.save")
+}
+
+pub fn encode(s: &Sim) -> Result<Vec<u8>, String> {
+    let mut v = MAGIC.to_vec();
+    v.extend(postcard::to_stdvec(s).map_err(|e| e.to_string())?);
+    Ok(v)
+}
+pub fn decode(b: &[u8]) -> Result<Sim, String> {
+    if b.len() < 8 || &b[..8] != MAGIC {
+        return Err("this save is from another version of the game".into());
+    }
+    let mut s: Sim = postcard::from_bytes(&b[8..]).map_err(|e| e.to_string())?;
+    s.buildings_dirty = true;
+    Ok(s)
+}
+
+impl Game {
+    pub fn new(sim: Sim) -> Game {
+        let v = sim.villages.iter().find(|v| v.realm == PLAYER).unwrap_or(&sim.villages[0]);
+        let at = v.c;
+        let cam = Camera { at, y: sim.world.h(at), yaw: 0.7, dist: 75.0, tilt: 0.0 };
+        let decor = Decor::new(&sim);
+        let active = sim.hosts.iter().find(|h| h.realm == PLAYER).map(|h| h.id);
+        let won_seen = sim.won;
+        let seen = sim.events.len();
+        Game {
+            sim, decor, goal: cam.clone(), cam, vp: Mat4::IDENTITY, eye: Vec3::ZERO, size: vec2(1.0, 1.0), sel: Sel::None, active, follow: false, speed: 1.0, paused: false,
+            acc: 0.0, mode: Mode::Title, all_news: false, news: true, help: false, borders: true, ask: None, toast: None, ping: None, won_seen, fresh_land: true,
+            splat_age: 0.0, since_save: 0.0, new_seed: 0, new_rivals: Rivals::Neighbourly, mini: None, quit: false, music: true, sound: true, scale: 1.1, seen,
+        }
+    }
+
+    /// Swap in another land but keep the player's settings.
+    pub fn enter(&mut self, sim: Sim) {
+        let mut g = Game::new(sim);
+        (g.music, g.sound, g.scale, g.size, g.news, g.borders) = (self.music, self.sound, self.scale, self.size, self.news, self.borders);
+        g.mode = Mode::Play;
+        *self = g;
+    }
+
+    pub fn save(&mut self, wait: bool) {
+        self.since_save = 0.0;
+        let data = match encode(&self.sim) {
+            Ok(d) => d,
+            Err(e) => return self.say(format!("Could not save: {e}")),
+        };
+        let job = move || -> std::io::Result<()> {
+            let p = save_path();
+            std::fs::create_dir_all(p.parent().unwrap())?;
+            let tmp = p.with_extension("tmp");
+            std::fs::write(&tmp, data)?;
+            std::fs::rename(tmp, p)
+        };
+        if wait {
+            match job() {
+                Ok(()) => self.say("Saved."),
+                Err(e) => self.say(format!("Could not save: {e}")),
+            }
+        } else {
+            std::thread::spawn(move || {
+                if let Err(e) = job() {
+                    eprintln!("autosave failed: {e}");
+                }
+            });
+        }
+    }
+    pub fn load() -> Result<Sim, String> {
+        decode(&std::fs::read(save_path()).map_err(|e| e.to_string())?)
+    }
+    /// Before a new land replaces the saved one, keep the old one beside it.
+    pub fn keep_old_save() {
+        let p = save_path();
+        if p.exists() {
+            let _ = std::fs::rename(&p, p.with_extension("previous"));
+        }
+    }
+
+    pub fn say(&mut self, s: impl Into<String>) {
+        self.toast = Some((s.into(), 4.0));
+    }
+
+    pub fn update(&mut self, dt: f32) {
+        let run = if self.paused || self.mode == Mode::Menu { 0.0 } else { self.speed };
+        self.acc += dt.min(0.1) * run;
+        let t = std::time::Instant::now();
+        while self.acc >= DT {
+            self.sim.tick();
+            self.acc -= DT;
+            if t.elapsed().as_millis() > 14 {
+                self.acc = self.acc.min(DT);
+            }
+        }
+        let c = self.cam.clone();
+        self.decor.update(&mut self.sim, dt * if run > 0.0 { run.min(2.0) } else { 0.0 }, &c);
+        if self.mode == Mode::Title {
+            self.goal.yaw += dt * 0.035;
+            self.goal.dist = 95.0;
+        } else {
+            self.since_save += dt;
+            if self.since_save > 300.0 {
+                self.save(false);
+            }
+        }
+        if self.follow {
+            match self.sel {
+                Sel::Person(p) => self.goal.at = self.sim.p(p).pos,
+                Sel::Host(h) => {
+                    if let Some(h) = self.sim.host(h) {
+                        self.goal.at = h.pos;
+                    }
+                }
+                _ => self.follow = false,
+            }
+        }
+        if self.active.is_none_or(|a| self.sim.host(a).is_none_or(|h| h.realm != PLAYER)) {
+            self.active = self.sim.hosts.iter().find(|h| h.realm == PLAYER && h.militia.is_none()).map(|h| h.id);
+        }
+        if let Sel::Host(h) = self.sel {
+            if self.sim.host(h).is_none() {
+                self.sel = Sel::None;
+            }
+        }
+        if let Some(t) = &mut self.toast {
+            t.1 -= dt;
+            if t.1 < 0.0 {
+                self.toast = None;
+            }
+        }
+        if let Some(p) = &mut self.ping {
+            p.1 -= dt;
+            if p.1 < 0.0 {
+                self.ping = None;
+            }
+        }
+        // Ease the camera.
+        let g = &mut self.goal;
+        g.at = g.at.clamp(Vec2::splat(20.0), Vec2::splat(1004.0));
+        g.dist = g.dist.clamp(5.0, 900.0);
+        g.tilt = g.tilt.clamp(-0.7, 0.7);
+        g.y = self.sim.world.h(g.at).max(0.0);
+        let k = 1.0 - (-dt * 9.0).exp();
+        let c = &mut self.cam;
+        c.at = c.at.lerp(g.at, k);
+        c.y = lerp(c.y, g.y, 1.0 - (-dt * 4.0).exp());
+        c.yaw = lerp(c.yaw, g.yaw, k);
+        c.dist = lerp(c.dist, g.dist, k);
+        c.tilt = lerp(c.tilt, g.tilt, k);
+        let (vp, eye) = c.matrix(&self.sim.world, self.size.x / self.size.y);
+        self.vp = vp;
+        self.eye = eye;
+    }
+
+    pub fn pan(&mut self, d: Vec2) {
+        let (s, c) = self.goal.yaw.sin_cos();
+        self.goal.at += vec2(c, -s) * d.x + vec2(-s, -c) * d.y;
+        self.follow = false;
+    }
+
+    /// World position to pixels.
+    pub fn project(&self, p: Vec3) -> Option<Vec2> {
+        let q = self.vp * vec4(p.x, p.y, p.z, 1.0);
+        (q.w > 0.3).then(|| vec2(q.x / q.w * 0.5 + 0.5, 0.5 - q.y / q.w * 0.5) * self.size)
+    }
+    pub fn on_ground(&self, p: Vec2) -> Vec3 {
+        vec3(p.x, self.sim.world.stand(p), p.y)
+    }
+    pub fn ground_at(&self, px: Vec2) -> Option<Vec2> {
+        let n = px / self.size * vec2(2.0, -2.0) + vec2(-1.0, 1.0);
+        let q = self.vp.inverse() * vec4(n.x, n.y, 0.5, 1.0);
+        let d = (q.truncate() / q.w - self.eye).normalize();
+        let mut t = 0.5;
+        let mut p = self.eye;
+        while t < 4000.0 {
+            p = self.eye + d * t;
+            let h = self.sim.world.h(vec2(p.x, p.z)).max(0.0);
+            if p.y < h {
+                // Refine between the last two steps.
+                let (mut a, mut b) = (t * 0.96 - 0.3, t);
+                for _ in 0..12 {
+                    let m = (a + b) * 0.5;
+                    let q = self.eye + d * m;
+                    if q.y < self.sim.world.h(vec2(q.x, q.z)).max(0.0) { b = m } else { a = m }
+                }
+                p = self.eye + d * b;
+                let p = vec2(p.x, p.z);
+                return crate::world::World::inside(p).then_some(p);
+            }
+            t = t * 1.02 + 0.2;
+        }
+        let _ = p;
+        None
+    }
+
+    pub fn pick(&self, px: Vec2) -> Sel {
+        let mut best: (f32, Sel) = (f32::MAX, Sel::None);
+        let k = self.size.y / 1440.0;
+        for &id in &self.sim.live {
+            let p = self.sim.p(id);
+            if p.inside {
+                continue;
+            }
+            let w = self.on_ground(p.pos) + Vec3::Y * if p.captain { 1.2 } else { 0.6 };
+            let Some(s) = self.project(w) else { continue };
+            let dist = (w - self.eye).length();
+            let r = (1500.0 * k / dist).clamp(16.0 * k, 90.0 * k);
+            let d = (s - px).length();
+            if d < r && d + dist * 0.05 < best.0 {
+                best = (d + dist * 0.05, Sel::Person(id));
+            }
+        }
+        if let Sel::Person(p) = best.1 {
+            if self.sim.p(p).captain && self.sim.realm_of(p) == PLAYER {
+                return Sel::Host(self.sim.p(p).host.unwrap());
+            }
+            return best.1;
+        }
+        let Some(g) = self.ground_at(px) else { return Sel::None };
+        let ray = (vec3(g.x, self.sim.world.h(g), g.y) - self.eye).normalize();
+        let mut best = (f32::MAX, Sel::None);
+        for (i, b) in self.sim.buildings.iter().enumerate() {
+            let c = vec3(b.p.x, self.sim.world.h(b.p) + 1.7, b.p.y);
+            let along = (c - self.eye).dot(ray);
+            let miss = (c - self.eye - ray * along).length();
+            if miss < b.kind.half().max_element() + 0.4 && along < best.0 {
+                best = (along, Sel::House(i as u32));
+            }
+        }
+        if best.1 != Sel::None && self.cam.dist < 230.0 {
+            return best.1;
+        }
+        match self.village_at(g) {
+            Some(v) => Sel::Village(v),
+            None => Sel::None,
+        }
+    }
+    pub fn village_at(&self, p: Vec2) -> Option<usize> {
+        self.sim.villages.iter().position(|v| (v.c - p).length() < 34.0)
+    }
+
+    pub fn right_click(&mut self, px: Vec2) {
+        let Some(h) = self.active else { return self.say("You have no captain to send.") };
+        // An enemy captain or soldier under the pointer: ride to meet them.
+        if let Sel::Person(p) = self.pick(px) {
+            if let Some(o) = self.sim.p(p).host.and_then(|x| self.sim.host(x)) {
+                if o.realm != PLAYER {
+                    let o = o.id;
+                    self.give(h, Order::Attack(o));
+                    return;
+                }
+            }
+        }
+        let Some(g) = self.ground_at(px) else { return };
+        match self.village_at(g) {
+            Some(v) => self.ask = Some((v, px)),
+            None => {
+                self.ask = None;
+                self.ping = Some((g, 1.2));
+                self.give(h, Order::Go(g));
+            }
+        }
+    }
+    pub fn give(&mut self, h: u32, o: Order) {
+        self.sim.order(h, o);
+        if let Some(h) = self.sim.host(h) {
+            if h.path.is_empty() && !h.note.is_empty() && o != Order::Hold {
+                let n = h.note.clone();
+                self.say(n);
+            }
+        }
+    }
+    pub fn look_at(&mut self, p: Vec2, dist: f32) {
+        self.goal.at = p;
+        self.goal.dist = self.goal.dist.min(dist).max(dist * 0.5);
+        self.follow = false;
+    }
+    pub fn next_captain(&mut self) {
+        let l: Vec<u32> = self.sim.hosts.iter().filter(|h| h.realm == PLAYER && h.militia.is_none()).map(|h| h.id).collect();
+        if l.is_empty() {
+            return;
+        }
+        let i = self.active.and_then(|a| l.iter().position(|&x| x == a)).map_or(0, |i| (i + 1) % l.len());
+        self.active = Some(l[i]);
+        self.sel = Sel::Host(l[i]);
+        let p = self.sim.host(l[i]).unwrap().pos;
+        self.look_at(p, 80.0);
+    }
+    /// Drop in on somebody with something going on.
+    pub fn meet_someone(&mut self) {
+        let mut r = Rng::new((self.decor.time * 1000.0) as u64);
+        let mut best = (f32::MIN, 0);
+        for _ in 0..40 {
+            if self.sim.live.is_empty() {
+                return;
+            }
+            let id = self.sim.live[r.below(self.sim.live.len())];
+            let p = self.sim.p(id);
+            let mut k = r.f() * 3.0 + p.log.len() as f32 * 0.4;
+            if p.inside { k -= 6.0 }
+            if self.sim.realm_of(id) == PLAYER { k += 2.0 }
+            if Sel::Person(id) == self.sel { k -= 50.0 }
+            if k > best.0 {
+                best = (k, id);
+            }
+        }
+        self.sel = Sel::Person(best.1);
+        self.goal.at = self.sim.p(best.1).pos;
+        self.goal.dist = 16.0;
+        self.follow = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_round_trip_continues_identically() {
+        let mut a = Sim::new(11, Rivals::Contested);
+        for _ in 0..3000 {
+            a.tick();
+        }
+        // A loaded land starts with an empty neighbour grid, which refills at once.
+        let mut b = decode(&encode(&a).unwrap()).unwrap();
+        assert_eq!(a.ticks, b.ticks);
+        assert_eq!(a.live, b.live);
+        assert_eq!(a.world.trees.len(), b.world.trees.len());
+        for _ in 0..200 {
+            b.tick();
+        }
+        assert!(b.live.iter().all(|&p| b.p(p).pos.is_finite()));
+    }
+
+    #[test]
+    fn broken_saves_are_refused() {
+        assert!(decode(b"nonsense").is_err());
+        assert!(decode(b"WARLRD01xx").is_err());
+    }
+
+    #[test]
+    fn a_captain_can_win_a_village_gently() {
+        let mut s = Sim::new(7, Rivals::None);
+        let home = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        let to = s.villages[home].near[0];
+        let h = s.hosts[0].id;
+        s.order(h, Order::Village(to, Deed::WinOver));
+        let mut t = 0;
+        while s.villages[to as usize].realm != PLAYER && t < 20 * 60 * 10 {
+            s.tick();
+            t += 1;
+        }
+        assert_eq!(s.villages[to as usize].realm, PLAYER, "not won after ten minutes");
+        println!("won after {:.0} seconds", t as f32 * DT);
+    }
+
+    #[test]
+    fn a_fierce_attack_resolves() {
+        let mut s = Sim::new(7, Rivals::None);
+        let home = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        let to = s.villages[home].near[0];
+        let h = s.hosts[0].id;
+        s.muster(h, home, 25);
+        s.host_mut(h).unwrap().posture = Posture::Fierce;
+        s.order(h, Order::Village(to, Deed::WinOver));
+        for _ in 0..20 * 60 * 6 {
+            s.tick();
+        }
+        assert!(s.hosts.iter().all(|h| !h.fighting && h.militia.is_none()), "still fighting");
+        assert!(s.events.iter().any(|e| e.what == What::Clash));
+        for e in s.events.iter().filter(|e| matches!(e.what, What::Clash | What::Rule | What::Death)) {
+            println!("{}", e.text);
+        }
+    }
+}
