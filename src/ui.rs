@@ -372,8 +372,18 @@ fn person(ui: &mut egui::Ui, g: &mut Game, id: Pid, next: &mut Option<Sel>) {
             }
         });
     }
-    if p.dead.is_none() {
+    let alive = p.dead.is_none();
+    let foe = p.host.and_then(|h| s.host(h)).filter(|h| h.realm != PLAYER).map(|h| (h.id, s.p(h.captain).name.clone(), h.size()));
+    if alive {
         ui.checkbox(&mut g.follow, "Follow with the camera");
+    }
+    if let (Some((f, n, k)), Some(a)) = (foe, g.active) {
+        if let Some((mine, ours)) = g.sim.host(a).map(|h| (g.sim.p(h.captain).name.clone(), h.size())) {
+            let t = RichText::new(format!("Send {mine} to attack {n}'s host")).color(Color32::from_rgb(232, 122, 92));
+            if ui.button(t).on_hover_text(format!("{ours} of yours against {k} of theirs. Some may be hurt or killed.")).clicked() {
+                g.give(a, Order::Attack(f));
+            }
+        }
     }
 }
 
@@ -615,9 +625,9 @@ fn captains(ctx: &egui::Context, g: &mut Game) {
                             ui.label(RichText::new(h.describe(&g.sim)).small());
                             ui.horizontal(|ui| {
                                 for (p, n, t) in [
-                                    (Posture::Gentle, "Gentle", "Ask kindly and take little. Slow, and nobody gets hurt."),
-                                    (Posture::Firm, "Firm", "Lean on people. Quicker if you outnumber them, but they remember."),
-                                    (Posture::Fierce, "Fierce", "Take what you came for. People will fight back, and some will die."),
+                                    (Posture::Gentle, "Gentle", "Ask kindly and take little. Slow, and nobody gets hurt. Gives way to a stronger host."),
+                                    (Posture::Firm, "Firm", "Lean on people. Quicker if you outnumber them, but they remember. Rival hosts must leave or fight."),
+                                    (Posture::Fierce, "Fierce", "Take what you came for. People will fight back, and some will die. Attacks rival hosts on sight."),
                                 ] {
                                     if ui.selectable_label(h.posture == p, n).on_hover_text(t).clicked() {
                                         g.sim.host_mut(h.id).unwrap().posture = p;
@@ -644,6 +654,9 @@ fn ask(ctx: &egui::Context, g: &mut Game) {
     let own = vil.realm == PLAYER;
     let vn = vil.name.clone();
     let guard = g.sim.defenders(v).ceil();
+    let foes: Vec<(u32, String, usize)> = g.sim.strangers(v, PLAYER).iter().map(|f| (f.id, g.sim.p(f.captain).name.clone(), f.size())).collect();
+    let ours = h.size();
+    let mut attack = None;
     let mut pick = None;
     egui::Area::new("ask".into()).fixed_pos(pt(ctx, at)).constrain_to(middle(ctx)).order(egui::Order::Foreground).show(ctx, |ui| {
         frame().show(ui, |ui| {
@@ -668,11 +681,21 @@ fn ask(ctx: &egui::Context, g: &mut Game) {
             if own {
                 b(ui, "Send everyone home", Deed::Settle, "The host breaks up and its people go back to their families.".into());
             }
+            for (f, n, k) in &foes {
+                let t = RichText::new(format!("Attack {n}'s host")).color(Color32::from_rgb(232, 122, 92));
+                if ui.add_sized([300.0, 30.0], egui::Button::new(t)).on_hover_text(format!("{ours} of yours against {k} of theirs. Some may be hurt or killed.")).clicked() {
+                    attack = Some(*f);
+                }
+            }
             if ui.button("Never mind").clicked() {
                 g.ask = None;
             }
         });
     });
+    if let Some(f) = attack {
+        g.ask = None;
+        g.give(id, Order::Attack(f));
+    }
     if let Some(d) = pick {
         g.ask = None;
         g.give(id, Order::Village(v as u16, d));
@@ -785,7 +808,7 @@ fn minimap(ctx: &egui::Context, g: &mut Game) {
 
 const KEYS: &[(&str, &str)] = &[
     ("Left click", "Get to know a person, animal, house or village"),
-    ("Right click", "Send the chosen captain there"),
+    ("Right click", "Send the chosen captain there, or against a rival host"),
     ("Left drag, WASD", "Move over the land"),
     ("Right drag, Q, E", "Turn and tilt the view"),
     ("Wheel", "Closer and further away"),
@@ -827,7 +850,7 @@ fn rivals(ui: &mut egui::Ui, g: &mut Game) {
     for (r, n, t) in [
         (Rivals::None, "Alone", "No other lords. Every village is free to choose you."),
         (Rivals::Neighbourly, "Neighbours", "Three other lords, who only court free villages."),
-        (Rivals::Contested, "Rivals", "Three other lords, who will also try to win villages from you."),
+        (Rivals::Contested, "Rivals", "Three other lords, who also try to win villages from you, and may attack a weaker host."),
     ] {
         ui.radio_value(&mut g.new_rivals, r, n).on_hover_text(t);
     }
@@ -963,6 +986,43 @@ mod tests {
         assert_eq!(g.sim.host(g.active.unwrap()).unwrap().posture, Posture::Firm);
         click(&ctx, &mut g, "8×");
         assert_eq!(g.speed, 8.0);
+    }
+
+    #[test]
+    fn a_rival_host_in_the_village_can_be_told_apart_and_attacked() {
+        let (ctx, mut g) = game();
+        g.sim = Sim::new(7, Rivals::Neighbourly);
+        let home = g.sim.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        let foe = g.sim.hosts.iter().find(|h| h.realm != PLAYER).unwrap().id;
+        let c = g.sim.villages[home].c;
+        let all: Vec<Pid> = { let h = g.sim.host(foe).unwrap(); h.members.iter().copied().chain([h.captain]).collect() };
+        for p in &all {
+            g.sim.pm(*p).pos = c + glam::vec2(6.0, 3.0);
+        }
+        let h = g.sim.host_mut(foe).unwrap();
+        (h.pos, h.order, h.think) = (c + glam::vec2(4.0, 2.0), Order::Hold, 900.0);
+        for _ in 0..600 {
+            g.sim.tick();
+        }
+        let own: Vec<Pid> = { let h = g.sim.host(g.active.unwrap()).unwrap(); h.members.iter().copied().chain([h.captain]).collect() };
+        let gap = all.iter().flat_map(|a| own.iter().map(move |b| (*a, *b))).map(|(a, b)| (g.sim.p(a).pos - g.sim.p(b).pos).length()).fold(99.0, f32::min);
+        assert!(gap > 0.6, "the camps overlap: {gap}");
+        g.ask = Some((home, glam::vec2(900.0, 500.0)));
+        let n = g.sim.p(g.sim.host(foe).unwrap().captain).name.clone();
+        click(&ctx, &mut g, &format!("Attack {n}'s host"));
+        assert_eq!(g.sim.host(g.active.unwrap()).unwrap().order, Order::Attack(foe));
+        for _ in 0..100 {
+            g.sim.tick();
+        }
+        assert!(g.sim.host(foe).is_none_or(|h| h.fighting));
+        // The card of a follower offers the same.
+        g.sim = Sim::new(7, Rivals::Neighbourly);
+        g.active = g.sim.hosts.iter().find(|h| h.realm == PLAYER).map(|h| h.id);
+        let h = g.sim.hosts.iter().find(|h| h.realm != PLAYER).unwrap();
+        g.sel = Sel::Person(h.captain);
+        let t = format!("Send {} to attack {}'s host", g.sim.p(g.sim.host(g.active.unwrap()).unwrap().captain).name, g.sim.p(h.captain).name);
+        click(&ctx, &mut g, &t);
+        assert!(matches!(g.sim.host(g.active.unwrap()).unwrap().order, Order::Attack(_)));
     }
 
     #[test]

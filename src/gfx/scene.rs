@@ -770,6 +770,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
                 Kind::Tale if p.task.r == 1 => 9,
                 Kind::Tale | Kind::Sit => 5,
                 Kind::Trade | Kind::Keep => 9,
+                Kind::March if host.is_some_and(|h| h.facing.is_some()) => 1,
                 Kind::March if host.is_some_and(|h| h.path.is_empty()) => if id % 3 == 0 { 9 } else { 5 },
                 Kind::Play => 7,
                 _ => 1,

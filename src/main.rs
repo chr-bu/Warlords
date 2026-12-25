@@ -81,8 +81,18 @@ fn shots(seed: u32) {
                 }
                 g.sim.tick();
             }
+            if n == "standoff" {
+                for _ in 0..60_000 {
+                    if g.sim.hosts.iter().any(|h| h.facing.is_some_and(|f| f.1 > 10.0)) {
+                        break;
+                    }
+                    g.sim.tick();
+                }
+            }
             let w = &g.sim.wild;
-            g.sel = if let Some(k) = busy {
+            g.sel = if n == "standoff" {
+                g.sim.hosts.iter().find(|h| h.facing.is_some()).map_or(game::Sel::None, |h| game::Sel::Host(h.id))
+            } else if let Some(k) = busy {
                 g.sim.live.iter().find(|&&i| { let t = &g.sim.p(i).task; t.kind == k && t.doing }).map_or(game::Sel::None, |&i| game::Sel::Person(i))
             } else if n == "fish" {
                 w.shoal_near(home, 2000.0).map_or(game::Sel::None, game::Sel::Shoal)
@@ -164,6 +174,8 @@ fn simulate(seed: u32, years: f32) {
     }
     let n = |w: sim::What| s.events.iter().filter(|e| e.what == w).count();
     println!("{:.0} ticks/s, worst tick {worst} us; recent events: births {} deaths {} love {} rule {} clash {}", (years * sim::YEAR * sim::DAY / sim::DT) / t.elapsed().as_secs_f32(), n(sim::What::Birth), n(sim::What::Death), n(sim::What::Love), n(sim::What::Rule), n(sim::What::Clash));
+    let told = |w: &str| s.events.iter().filter(|e| e.text.contains(w)).count();
+    println!("stand-offs {}, backed down {}, attacks {}, driven off {}, laid down {}", told("drawn up their hosts"), told("backed down"), told("lost patience"), told("drove off"), told("laid down the banner"));
     println!("{}", fates.iter().map(|(k, n)| format!("{n} x {k}")).collect::<Vec<_>>().join("  "));
     for e in s.events.iter().filter(|e| e.what == sim::What::Wild).rev().take(24) {
         println!("  {}: {}", s.date(e.day), e.text);

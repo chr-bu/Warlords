@@ -26,7 +26,7 @@ Add `--bench` to time each picture. `--shots` renders without a window: day, vil
 - `src/world.rs`: terrain, erosion, rivers, trees, walking and pathfinding
 - `src/sim/people.rs`: what each person does from moment to moment
 - `src/sim/life.rs`: friendship, marriage, birth, death, moving house
-- `src/sim/hosts.rs`: captains, winning villages, skirmishes, rival lords
+- `src/sim/hosts.rs`: captains, winning villages, stand-offs, skirmishes, rival lords
 - `src/gfx/`: models, shaders and the renderer
 - `src/ui.rs`, `src/app.rs`, `src/game.rs`, `src/audio.rs`: interface, window, play, sound
 

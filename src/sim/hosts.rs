@@ -35,13 +35,22 @@ pub struct Host {
     pub think: f32,
     pub note: String,
     pub halted: f32,
+    /// A rival host camped in the same village, and for how many seconds they have eyed each other.
+    #[serde(skip)]
+    pub facing: Option<(u32, f32)>,
 }
 
 impl Host {
     pub fn size(&self) -> usize {
         self.members.len() + 1
     }
+    fn camped(&self) -> bool {
+        self.path.is_empty() && !self.fighting && self.militia.is_none()
+    }
     pub fn describe(&self, s: &Sim) -> String {
+        if let Some(f) = self.facing.filter(|_| self.camped()).and_then(|f| s.host(f.0)) {
+            return format!("Facing {}'s host across the green.", s.p(f.captain).name);
+        }
         match self.order {
             Order::Hold if !self.note.is_empty() => self.note.clone(),
             Order::Hold => "Awaiting your word.".into(),
@@ -70,6 +79,10 @@ impl Sim {
     }
     pub fn host_mut(&mut self, id: u32) -> Option<&mut Host> {
         self.hosts.iter_mut().find(|h| h.id == id)
+    }
+    /// Hosts of other realms in or beside a village.
+    pub fn strangers(&self, v: usize, realm: u8) -> Vec<&Host> {
+        self.hosts.iter().filter(|h| h.realm != realm && h.militia.is_none() && (h.pos - self.villages[v].c).length() < 24.0).collect()
     }
     pub fn holdings(&self, realm: u8) -> usize {
         self.villages.iter().filter(|v| v.realm == realm).count()
@@ -104,6 +117,7 @@ impl Sim {
             think: 20.0,
             note: String::new(),
             halted: 0.0,
+            facing: None,
         });
         self.enlist(id, captain);
         self.host_mut(id).unwrap().members.clear();
@@ -347,9 +361,23 @@ impl Sim {
         let h = &self.hosts[hi];
         let (cap, pos, yaw, marching) = (h.captain, h.pos, h.yaw, !h.path.is_empty());
         let near_v = self.villages.iter().find(|v| (v.c - pos).length() < 16.0).map(|v| v.c);
+        // The first host has the fire; others in the same village make camps of their own round the green.
+        // Rivals leave the fire alone and draw up in lines facing each other.
+        let here = |o: &Host| near_v.is_some_and(|c| o.camped() && (o.pos - c).length() < 16.0);
+        let before = self.hosts[..hi].iter().filter(|o| here(o)).count();
+        let tense = !marching && self.hosts.iter().any(|o| here(o) && o.facing.is_some());
+        let line = near_v.filter(|_| tense).map(|c| (c, Vec2::from_angle(0.6 + before as f32 * 6.283 / self.hosts.iter().filter(|o| here(o)).count().max(1) as f32)));
+        let camp = near_v.filter(|_| before > 0 && !marching).map(|c| {
+            let at = |k: usize| c + Vec2::from_angle(0.6 + k as f32 * 0.7) * 11.0;
+            (0..9).map(|k| at(before * 3 + k)).find(|&p| self.world.walkable(p)).unwrap_or(at(before * 3))
+        });
         let mut moves = Vec::with_capacity(h.members.len() + 1);
-        let cp = if marching { pos } else { pos + vec2(1.9, 0.0) };
-        moves.push((cap, cp, if marching { yaw } else { -1.57 }, true));
+        let cp = if marching { pos } else { camp.unwrap_or(pos) + vec2(if camp.is_some() { 0.6 } else { 1.9 }, 0.0) };
+        let (cp, cy) = match line {
+            Some((c, d)) => (c + d * 4.6, (-d.x).atan2(-d.y)),
+            None => (cp, if marching { yaw } else { -1.57 }),
+        };
+        moves.push((cap, cp, cy, true));
         for (i, &m) in h.members.iter().enumerate() {
             let (to, face);
             if marching {
@@ -359,11 +387,15 @@ impl Sim {
                 let d = (ahead - t).normalize_or(vec2(yaw.sin(), yaw.cos()));
                 to = t + d.perp() * if i % 2 == 0 { 0.65 } else { -0.65 };
                 face = d.x.atan2(d.y);
+            } else if let Some((c, d)) = line {
+                let (row, k) = ((i / 8) as f32, (i % 8) as f32 - 3.5);
+                to = c + d * (6.0 + row * 1.1) + d.perp() * k * 0.95;
+                face = (-d.x).atan2(-d.y);
             } else {
                 // Rings round the campfire.
-                let c = near_v.unwrap_or(pos);
+                let c = camp.or(near_v).unwrap_or(pos);
                 let (ring, n, k) = if i < 10 { (2.6, 10, i) } else if i < 28 { (4.4, 18, i - 10) } else { (6.2 + ((i - 28) / 30) as f32 * 1.7, 30, (i - 28) % 30) };
-                let ring = if near_v.is_some() { ring + 2.6 } else { ring };
+                let ring = if near_v.is_some() && camp.is_none() { ring + 2.6 } else { ring };
                 let a = k as f32 / n as f32 * 6.283 + ring;
                 to = c + Vec2::from_angle(a) * ring;
                 face = (c.x - to.x).atan2(c.y - to.y);
@@ -628,9 +660,84 @@ impl Sim {
         if militia.is_some() && !self.host(id).is_some_and(|h| matches!(h.order, Order::Attack(_))) {
             return self.disband(id);
         }
+        if self.stand_off(id) {
+            return;
+        }
         if realm != PLAYER && militia.is_none() {
+            // A lord without a single village has nobody left to march for.
+            if self.holdings(realm) == 0 && !marching && self.host(id).is_some_and(|h| !h.fighting && h.order == Order::Hold) {
+                let (n, lord) = (self.p(cap).full(), REALM_NAMES[realm as usize]);
+                self.tell(What::Rule, pos, Some(cap), PLAYER, format!("{lord} has no village left. {n} has laid down the banner, and the host has gone home."));
+                return self.disband(id);
+            }
             self.rival(id);
         }
+    }
+
+    /// Rival hosts in one village do not share the fire. They face each other until one backs down
+    /// or loses patience. Returns whether that is what this host is busy with.
+    fn stand_off(&mut self, id: u32) -> bool {
+        let me = self.host(id).unwrap();
+        let v = if me.camped() { self.villages.iter().position(|v| (v.c - me.pos).length() < 16.0) } else { None };
+        let foe = v.and_then(|v| {
+            let c = self.villages[v].c;
+            let there = |h: &&Host| h.realm != me.realm && h.camped() && (h.pos - c).length() < 16.0;
+            // Keep to the one already faced, if still there.
+            self.hosts.iter().filter(there).max_by_key(|h| (me.facing.is_some_and(|f| f.0 == h.id), h.size()))
+        });
+        let (Some(v), Some(foe)) = (v, foe) else {
+            self.host_mut(id).unwrap().facing = None;
+            return false;
+        };
+        let t = me.facing.filter(|f| f.0 == foe.id).map_or(0.0, |f| f.1) + 1.0;
+        let (mine, theirs) = (me.size() * 2, foe.size() * 2);
+        let (stronger, weaker) = (mine >= theirs / 2 * 3, theirs >= mine / 2 * 3);
+        let owner = self.villages[v].realm;
+        // Where the village belongs to neither, whoever came last is the visitor.
+        let visitor = owner != me.realm && (owner == foe.realm || (me.halted, foe.id) < (foe.halted, me.id));
+        let pressed = foe.realm == PLAYER && foe.posture != Posture::Gentle;
+        let attack = if me.realm == PLAYER {
+            match me.posture {
+                Posture::Gentle => false,
+                Posture::Firm => t >= 25.0 && mine >= theirs,
+                Posture::Fierce => t >= 2.0,
+            }
+        } else {
+            self.rivals == Rivals::Contested && stronger && t >= 8.0
+        };
+        let leave = (weaker && t >= if pressed { 3.0 } else { 20.0 }) || (visitor && !stronger && t >= 40.0) || (visitor && t >= 120.0);
+        let (foe_id, foe_cap, foe_realm, first) = (foe.id, foe.captain, foe.realm, me.facing.is_none() && foe.facing.is_none());
+        let (realm, cap, pos) = (me.realm, me.captain, me.pos);
+        let (n, fnm, vn) = (self.p(cap).full(), self.p(foe_cap).full(), self.villages[v].name.clone());
+        let to = if realm == PLAYER || foe_realm == PLAYER { PLAYER } else { realm };
+        let day = self.day;
+        self.host_mut(id).unwrap().facing = Some((foe_id, t));
+        if first {
+            self.tell(What::Clash, pos, Some(foe_cap), to, format!("{n} and {fnm} have drawn up their hosts across the green in {vn}."));
+        }
+        if attack {
+            self.tell(What::Clash, pos, Some(cap), to, format!("{n} has lost patience and attacks {fnm} in {vn}."));
+            self.order(id, Order::Attack(foe_id));
+            return true;
+        }
+        if leave {
+            let home = (0..self.villages.len()).filter(|&o| o != v && self.villages[o].realm == realm && self.world.connected(pos, self.villages[o].c)).min_by(|&a, &b| (self.villages[a].c - pos).length().total_cmp(&(self.villages[b].c - pos).length()));
+            if let Some(o) = home {
+                self.order(id, Order::Village(o as u16, Deed::Visit));
+                let h = self.host_mut(id).unwrap();
+                if !h.path.is_empty() {
+                    h.facing = None;
+                    h.think = h.think.max(150.0);
+                    self.tell(What::Clash, pos, Some(cap), to, format!("{n} has backed down and left {vn} to {fnm}."));
+                    self.pm(cap).remember(day, format!("Backed down before {fnm} in {vn}."));
+                    self.pm(cap).mood = (self.p(cap).mood - 8.0).max(5.0);
+                    return true;
+                }
+            } else if realm != PLAYER && self.holdings(realm) == 0 {
+                return false; // nowhere left to go: they lay down the banner instead
+            }
+        }
+        true
     }
 
     /// Villagers take up arms against a fierce host.

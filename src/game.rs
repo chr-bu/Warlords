@@ -483,6 +483,105 @@ mod tests {
         assert!(decode(b"WARLRD02xx").is_err());
     }
 
+    /// Put a rival host in the player's first village, and let them sort it out.
+    fn meeting(rivals: Rivals, posture: Posture, ours: usize, theirs: usize) -> (Sim, u32, u32) {
+        let mut s = Sim::new(7, rivals);
+        let home = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        let c = s.villages[home].c;
+        let a = s.hosts.iter().find(|h| h.realm == PLAYER).unwrap().id;
+        let (b, from) = s.hosts.iter().find(|h| h.realm != PLAYER).map(|h| (h.id, s.p(h.captain).village as usize)).unwrap();
+        for (h, v, n) in [(a, home, ours), (b, from, theirs)] {
+            while s.host(h).unwrap().size() > n {
+                let m = *s.host(h).unwrap().members.last().unwrap();
+                s.leave_host(m);
+            }
+            let more = n - s.host(h).unwrap().size();
+            s.muster(h, v, more);
+            assert_eq!(s.host(h).unwrap().size(), n);
+        }
+        s.host_mut(a).unwrap().posture = posture;
+        let h = s.host_mut(b).unwrap();
+        (h.pos, h.think, h.path) = (c + vec2(4.0, 2.0), 900.0, vec![]);
+        for p in h.members.clone().into_iter().chain([h.captain]) {
+            s.pm(p).pos = c + vec2(8.0, 3.0);
+        }
+        (s, a, b)
+    }
+    fn run(s: &mut Sim, seconds: usize) {
+        for _ in 0..seconds * 20 {
+            s.tick();
+        }
+    }
+    fn told(s: &Sim, w: &str) -> bool {
+        s.events.iter().any(|e| e.text.contains(w))
+    }
+
+    #[test]
+    fn a_weaker_visitor_backs_down_from_a_gentle_host() {
+        let (mut s, a, b) = meeting(Rivals::Neighbourly, Posture::Gentle, 20, 9);
+        run(&mut s, 12);
+        assert_eq!(s.host(a).unwrap().facing.map(|f| f.0), Some(b));
+        assert!(s.host(a).unwrap().describe(&s).starts_with("Facing"));
+        run(&mut s, 15);
+        assert!(told(&s, "drawn up") && told(&s, "backed down") && !told(&s, "lost patience"));
+        assert!(!s.host(b).unwrap().path.is_empty());
+        // Loading a save in the middle of one simply starts it over.
+        assert!(decode(&encode(&s).unwrap()).unwrap().hosts.len() == s.hosts.len());
+    }
+
+    #[test]
+    fn even_visitors_leave_a_gentle_host_and_fight_a_firm_one() {
+        let (mut s, _, b) = meeting(Rivals::Neighbourly, Posture::Gentle, 11, 11);
+        run(&mut s, 30);
+        assert!(s.host(b).unwrap().path.is_empty());
+        run(&mut s, 15);
+        assert!(told(&s, "backed down") && !told(&s, "lost patience"));
+        let (mut s, _, _) = meeting(Rivals::Neighbourly, Posture::Firm, 11, 11);
+        run(&mut s, 32);
+        assert!(told(&s, "lost patience"));
+    }
+
+    #[test]
+    fn a_fierce_captain_attacks_and_a_much_weaker_host_flees_a_firm_one() {
+        let (mut s, a, _) = meeting(Rivals::Neighbourly, Posture::Fierce, 12, 11);
+        run(&mut s, 6);
+        assert!(told(&s, "lost patience") && s.host(a).unwrap().fighting);
+        let (mut s, _, _) = meeting(Rivals::Neighbourly, Posture::Firm, 20, 9);
+        run(&mut s, 7);
+        assert!(told(&s, "backed down") && !told(&s, "lost patience"));
+    }
+
+    #[test]
+    fn rivals_attack_only_in_contested_lands_and_only_when_stronger() {
+        for (land, ours, theirs, fight) in [(Rivals::Contested, 8, 16, true), (Rivals::Contested, 12, 14, false), (Rivals::Neighbourly, 8, 16, false)] {
+            let (mut s, _, _) = meeting(land, Posture::Gentle, ours, theirs);
+            run(&mut s, 60);
+            assert_eq!(told(&s, "lost patience"), fight, "{land:?} {ours} {theirs}");
+        }
+    }
+
+    #[test]
+    fn a_lord_without_villages_gives_up() {
+        let mut s = Sim::new(7, Rivals::Neighbourly);
+        for _ in 0..100 {
+            s.tick();
+        }
+        let realm = s.hosts.iter().find(|h| h.realm != PLAYER).unwrap().realm;
+        for v in s.villages.iter_mut().filter(|v| v.realm == realm) {
+            v.realm = PLAYER;
+        }
+        // One on the march may still finish what it set out to do.
+        for h in s.hosts.iter_mut().filter(|h| h.realm == realm) {
+            (h.path, h.order) = (vec![], Order::Hold);
+        }
+        for _ in 0..60 {
+            s.tick();
+        }
+        assert!(s.hosts.iter().all(|h| h.realm != realm));
+        assert!(s.hosts.iter().any(|h| h.realm == PLAYER));
+        assert!(s.events.iter().any(|e| e.text.contains("has no village left")));
+    }
+
     #[test]
     fn a_captain_can_win_a_village_gently() {
         let mut s = Sim::new(7, Rivals::None);
