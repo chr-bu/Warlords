@@ -56,6 +56,7 @@ fn shots(seed: u32) {
     g.size = glam::vec2(w as f32, h as f32);
     (gpu.sharp, gpu.light) = (num("--sharp", 1.0), std::env::args().any(|a| a == "--light"));
     g.light = gpu.light;
+    g.log = num("--log", 0.0);
     let ctx = egui::Context::default();
     ui::setup(&ctx);
     for shot in list.split(';') {

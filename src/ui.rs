@@ -617,41 +617,48 @@ fn captains(ctx: &egui::Context, g: &mut Game) {
             ui.horizontal(|ui| {
                 for h in l {
                     let on = g.active == Some(h.id);
-                    let f = if on { frame().stroke(Stroke::new(2.0_f32, GOLD)) } else { frame() };
-                    f.show(ui, |ui| {
-                        ui.set_width(330.0);
-                        ui.vertical(|ui| {
-                            ui.horizontal(|ui| {
-                                let name = RichText::new(g.sim.p(h.captain).full()).size(21.0).color(if on { GOLD } else { INK });
-                                let r = ui.add(egui::Label::new(name).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if r.on_hover_text("Choose and find this captain").clicked() {
-                                    g.active = Some(h.id);
-                                    g.sel = Sel::Host(h.id);
-                                    g.look_at(h.pos, 80.0);
-                                }
-                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                                    let low = h.food < h.size() as f32 * 1.5;
-                                    ui.label(RichText::new(format!("{} strong, {:.0} food", h.size(), h.food)).small().color(if low { Color32::from_rgb(226, 120, 86) } else { DIM }));
-                                });
-                            });
-                            ui.label(RichText::new(h.describe(&g.sim)).small());
-                            ui.horizontal(|ui| {
-                                for (p, n, t) in [
-                                    (Posture::Gentle, "Gentle", "Ask kindly and take little. Slow, and nobody gets hurt. Gives way to a stronger host."),
-                                    (Posture::Firm, "Firm", "Lean on people. Quicker if you outnumber them, but they remember. Rival hosts must leave or fight."),
-                                    (Posture::Fierce, "Fierce", "Take what you came for. People will fight back, and some will die. Attacks rival hosts on sight."),
-                                ] {
-                                    if ui.selectable_label(h.posture == p, n).on_hover_text(t).clicked() {
-                                        g.sim.host_mut(h.id).unwrap().posture = p;
+                    // The whole box chooses the captain, except where there is a button.
+                    let whole = egui::UiBuilder::new().id_salt(("captain", h.id)).sense(Sense::click());
+                    let pick = ui.scope_builder(whole, |ui| {
+                        let edge = if on { Stroke::new(2.0_f32, GOLD) } else if ui.response().contains_pointer() { Stroke::new(2.0_f32, GOLD.gamma_multiply(0.45)) } else { Stroke::new(2.0_f32, EDGE) };
+                        frame().stroke(edge).show(ui, |ui| {
+                            ui.set_width(330.0);
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    let name = RichText::new(g.sim.p(h.captain).full()).size(21.0).color(if on { GOLD } else { INK });
+                                    let r = ui.add(egui::Label::new(name).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if r.on_hover_text("Go to this captain").clicked() {
                                         g.active = Some(h.id);
+                                        g.sel = Sel::Host(h.id);
+                                        g.look_at(h.pos, 80.0);
                                     }
-                                }
-                                if !h.path.is_empty() && ui.button("Halt").clicked() {
-                                    g.give(h.id, Order::Hold);
-                                }
+                                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                        let low = h.food < h.size() as f32 * 1.5;
+                                        ui.label(RichText::new(format!("{} strong, {:.0} food", h.size(), h.food)).small().color(if low { Color32::from_rgb(226, 120, 86) } else { DIM }));
+                                    });
+                                });
+                                ui.label(RichText::new(h.describe(&g.sim)).small());
+                                ui.horizontal(|ui| {
+                                    for (p, n, t) in [
+                                        (Posture::Gentle, "Gentle", "Ask kindly and take little. Slow, and nobody gets hurt. Gives way to a stronger host."),
+                                        (Posture::Firm, "Firm", "Lean on people. Quicker if you outnumber them, but they remember. Rival hosts must leave or fight."),
+                                        (Posture::Fierce, "Fierce", "Take what you came for. People will fight back, and some will die. Attacks rival hosts on sight."),
+                                    ] {
+                                        if ui.selectable_label(h.posture == p, n).on_hover_text(t).clicked() {
+                                            g.sim.host_mut(h.id).unwrap().posture = p;
+                                            g.active = Some(h.id);
+                                        }
+                                    }
+                                    if !h.path.is_empty() && ui.button("Halt").clicked() {
+                                        g.give(h.id, Order::Hold);
+                                    }
+                                });
                             });
                         });
                     });
+                    if pick.response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        g.active = Some(h.id);
+                    }
                 }
             });
         }
@@ -717,7 +724,8 @@ fn ask(ctx: &egui::Context, g: &mut Game) {
 fn chronicle(ctx: &egui::Context, g: &mut Game) {
     let mut go = None;
     let at = sides(ctx);
-    let tall = (middle(ctx).height() - at.y - 415.0).clamp(60.0, 330.0); // leaves room for the map
+    let room = (middle(ctx).height() - at.y - 432.0).max(60.0); // leaves room for the map
+    let tall = if g.log > 0.0 { g.log.clamp(60.0, room) } else { room.min(330.0) };
     egui::Area::new("news".into()).anchor(Align2::RIGHT_TOP, vec2(-at.x, at.y)).show(ctx, |ui| {
         frame().show(ui, |ui| {
             ui.set_width(400.0);
@@ -727,9 +735,9 @@ fn chronicle(ctx: &egui::Context, g: &mut Game) {
                     ui.checkbox(&mut g.all_news, "All realms");
                 });
             });
-            egui::ScrollArea::vertical().max_height(tall).show(ui, |ui| {
+            let list = egui::ScrollArea::vertical().max_height(tall).auto_shrink([true, g.log == 0.0]).show(ui, |ui| {
                 ui.set_width(395.0);
-                for e in g.sim.events.iter().rev().filter(|e| g.all_news || e.realm == PLAYER).take(40) {
+                for e in g.sim.events.iter().rev().filter(|e| g.all_news || e.realm == PLAYER).take(200) {
                     let c = match e.what {
                         What::Birth => Color32::from_rgb(196, 214, 150),
                         What::Death => Color32::from_rgb(170, 164, 168),
@@ -746,6 +754,18 @@ fn chronicle(ctx: &egui::Context, g: &mut Game) {
                     }
                 }
             });
+            // A grip along the bottom edge.
+            let (r, grip) = ui.allocate_exact_size(vec2(400.0, 12.0), Sense::click_and_drag());
+            let c = if grip.hovered() || grip.dragged() { GOLD } else { DIM.gamma_multiply(0.7) };
+            for y in [4.0, 8.0] {
+                ui.painter().hline(r.center().x - 22.0..=r.center().x + 22.0, r.top() + y, Stroke::new(1.5_f32, c));
+            }
+            if let Some(p) = grip.interact_pointer_pos().filter(|_| grip.dragged()) {
+                g.log = (p.y - list.inner_rect.top() - 12.0).clamp(60.0, room);
+            }
+            if grip.on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_text("Drag to resize. Double-click to fit.").double_clicked() {
+                g.log = 0.0;
+            }
         });
     });
     if let Some((p, w)) = go {
@@ -828,7 +848,7 @@ const MAC_KEYS: &[(&str, &str)] = &[
     ("Pinch", "Closer and further away"),
     ("N, V", "Meet someone, see the wildlife"),
     ("F", "Follow whoever is chosen"),
-    ("Tab", "Next captain"),
+    ("Tab", "Next captain, or click their box below"),
     ("H", "Back to your first village"),
     ("Space, 1, 2, 3", "Pause and speed"),
     ("B, C", "Borders, chronicle"),
@@ -842,7 +862,7 @@ const PC_KEYS: &[(&str, &str)] = &[
     ("Wheel", "Closer and further away"),
     ("N, V", "Meet someone, see the wildlife"),
     ("F", "Follow whoever is chosen"),
-    ("Tab", "Next captain"),
+    ("Tab", "Next captain, or click their box below"),
     ("H", "Back to your first village"),
     ("Space, 1, 2, 3", "Pause and speed"),
     ("B, C", "Borders, chronicle"),
@@ -1073,6 +1093,64 @@ mod tests {
         assert!(matches!(g.sim.host(g.active.unwrap()).unwrap().order, Order::Attack(_)));
     }
 
+    fn press(ctx: &egui::Context, g: &mut Game, pos: Pos2, pressed: bool) {
+        pass(ctx, g, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+    }
+
+    #[test]
+    fn clicking_anywhere_in_a_captains_box_chooses_them() {
+        let (ctx, mut g) = game();
+        let mut h = g.sim.hosts.iter().find(|h| h.realm == PLAYER).unwrap().clone();
+        let one = h.id;
+        let two = g.sim.hosts.iter().map(|h| h.id).max().unwrap() + 1;
+        h.id = two;
+        g.sim.hosts.push(h);
+        let (at, sel) = (g.goal.at, g.sel);
+        for _ in 0..4 {
+            pass(&ctx, &mut g, vec![]);
+        }
+        let r = ctx.memory(|m| m.area_rect("captains")).unwrap();
+        assert_eq!(g.active, Some(one));
+        // Bare panel, the line of text and the corner, on either box.
+        for (x, who) in [(r.right() - 20.0, two), (r.left() + 20.0, one), (r.right() - 200.0, two), (r.left() + 5.0, one)] {
+            for y in [r.top() + 5.0, r.center().y] {
+                g.active = None;
+                press(&ctx, &mut g, pos2(x, y), true);
+                press(&ctx, &mut g, pos2(x, y), false);
+                assert_eq!(g.active, Some(who), "at {x} {y} in {r:?}");
+            }
+        }
+        // It neither moves the view nor opens anything, and the buttons inside still work.
+        assert!(g.goal.at == at && g.sel == sel);
+        click(&ctx, &mut g, "Firm");
+        assert_eq!(g.sim.hosts.iter().filter(|h| h.realm == PLAYER && h.posture == Posture::Firm).count(), 1);
+    }
+
+    #[test]
+    fn the_chronicle_can_be_dragged_taller_and_shorter() {
+        let (ctx, mut g) = game();
+        for _ in 0..4 {
+            pass(&ctx, &mut g, vec![]);
+        }
+        let area = || ctx.memory(|m| m.area_rect("news")).unwrap();
+        for (by, more) in [(300.0, true), (-150.0, false), (3000.0, true)] {
+            let was = area();
+            let from = pos2(was.center().x, was.bottom() - 18.0);
+            press(&ctx, &mut g, from, true);
+            for k in 1..=5 {
+                pass(&ctx, &mut g, vec![egui::Event::PointerMoved(from + vec2(0.0, by * k as f32 / 5.0))]);
+            }
+            press(&ctx, &mut g, from + vec2(0.0, by), false);
+            pass(&ctx, &mut g, vec![]);
+            pass(&ctx, &mut g, vec![]);
+            assert!((area().height() > was.height() + 50.0) == more && (more || area().height() < was.height() - 50.0), "{was:?} by {by} gave {:?}", area());
+            assert!(area().top() == was.top());
+        }
+        // However far it is dragged, the map stays clear, also on a small screen.
+        assert!(area().bottom() < ctx.memory(|m| m.area_rect("mini")).unwrap().top());
+        assert!(g.settings().contains(&format!("chronicle {:.0}", g.log)) && g.log > 300.0);
+    }
+
     #[test]
     fn clicking_on_a_villager_selects_somebody_there() {
         let (ctx, mut g) = game();
@@ -1106,6 +1184,8 @@ mod tests {
         let first = g.sim.hosts.iter().find(|h| h.realm == PLAYER).unwrap().clone();
         g.sel = Sel::Person(first.captain);
         for captains in [1, 4] {
+            // The second time with a Chronicle that was dragged as tall as it goes.
+            g.log = if captains == 4 { 3000.0 } else { 0.0 };
             while g.sim.hosts.iter().filter(|h| h.realm == PLAYER).count() < captains {
                 let mut h = first.clone();
                 h.id = g.sim.hosts.iter().map(|h| h.id).max().unwrap() + 1;

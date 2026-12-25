@@ -65,6 +65,8 @@ pub struct Game {
     pub ease: bool,
     /// Thinner grass and coarser shadows.
     pub light: bool,
+    /// Height the Chronicle was dragged to, or 0 to fit what is in it.
+    pub log: f32,
 }
 
 pub const MAC: bool = cfg!(target_os = "macos");
@@ -115,7 +117,7 @@ impl Game {
             sim, decor, goal: cam.clone(), cam, vp: Mat4::IDENTITY, eye: Vec3::ZERO, size: vec2(1.0, 1.0), sel: Sel::None, active, follow: false, speed: 1.0, paused: false,
             acc: 0.0, mode: Mode::Title, all_news: false, news: true, help: false, borders: true, ask: None, toast: None, ping: None, won_seen, fresh_land: true,
             splat_age: 0.0, since_save: 0.0, new_seed: 0, new_rivals: Rivals::Neighbourly, mini: None, quit: false, music: true, sound: true, scale: if MAC { 1.0 } else { 1.1 }, seen,
-            sharp: if MAC { 0.7 } else { 1.0 }, sharp_now: 1.0, ease: MAC, light: MAC,
+            sharp: if MAC { 0.7 } else { 1.0 }, sharp_now: 1.0, ease: MAC, light: MAC, log: 0.0,
         }
     }
 
@@ -123,14 +125,14 @@ impl Game {
     pub fn enter(&mut self, sim: Sim) {
         let mut g = Game::new(sim);
         (g.music, g.sound, g.scale, g.size, g.news, g.borders) = (self.music, self.sound, self.scale, self.size, self.news, self.borders);
-        (g.sharp, g.sharp_now, g.ease, g.light) = (self.sharp, self.sharp_now, self.ease, self.light);
+        (g.sharp, g.sharp_now, g.ease, g.light, g.log) = (self.sharp, self.sharp_now, self.ease, self.light, self.log);
         g.mode = Mode::Play;
         *self = g;
     }
 
     /// The player's settings, one to a line. They are kept beside the save.
     pub fn settings(&self) -> String {
-        format!("music {}\nsound {}\nborders {}\ntext {:.2}\nsharpness {:.2}\nease {}\nlight {}\n", self.music, self.sound, self.borders, self.scale, self.sharp, self.ease, self.light)
+        format!("music {}\nsound {}\nborders {}\ntext {:.2}\nsharpness {:.2}\nease {}\nlight {}\nchronicle {:.0}\n", self.music, self.sound, self.borders, self.scale, self.sharp, self.ease, self.light, self.log)
     }
     /// Anything missing or unreadable keeps the value it has.
     pub fn use_settings(&mut self, s: &str) {
@@ -145,6 +147,7 @@ impl Game {
                 "sharpness" => num(&mut self.sharp, 0.4, 1.0),
                 "ease" => yes(&mut self.ease),
                 "light" => yes(&mut self.light),
+                "chronicle" => num(&mut self.log, 0.0, 3000.0),
                 _ => {}
             }
         }
@@ -519,7 +522,7 @@ mod tests {
     #[test]
     fn settings_survive_and_bad_ones_are_ignored() {
         let mut g = Game::new(Sim::new(7, Rivals::None));
-        (g.music, g.scale, g.sharp, g.ease, g.light) = (false, 1.3, 0.6, true, true);
+        (g.music, g.scale, g.sharp, g.ease, g.light, g.log) = (false, 1.3, 0.6, true, true, 512.0);
         let kept = g.settings();
         let mut h = Game::new(Sim::new(7, Rivals::None));
         h.use_settings(&kept);
