@@ -84,6 +84,27 @@ fn shots(seed: u32) {
             g.meet_someone();
             g.goal.dist = f(2);
         }
+        if p[5] == "voyage" || p[5] == "retinue" {
+            let home = g.sim.villages.iter().position(|v| v.realm == sim::PLAYER).unwrap();
+            for k in 0..3 {
+                if let Some(h) = g.sim.raise_captain(home, sim::PLAYER) {
+                    let c = g.sim.host(h).unwrap().captain;
+                    g.sim.learn(c, sim::Knack::ALL[k], 0.3 + 0.25 * k as f32);
+                }
+            }
+            let c = g.sim.hosts[0].captain;
+            while g.sim.p(c).dead.is_none() {
+                g.sim.hurt(c, 90.0, true);
+            }
+            g.plan_voyage();
+            if p[5] == "retinue" {
+                g.sail();
+                (g.size, g.sel) = (glam::vec2(w as f32, h as f32), game::Sel::Retinue);
+            }
+        }
+        if p[5] == "trade" {
+            g.sel = game::Sel::Trade;
+        }
         if p[5] == "wildlife" {
             g.sel = game::Sel::Wildlife;
         }
@@ -282,6 +303,9 @@ fn simulate(seed: u32, years: f32) {
     println!("{:.0} ticks/s, worst tick {worst} us; recent events: births {} deaths {} love {} rule {} clash {}", (years * sim::YEAR * sim::DAY / sim::DT) / t.elapsed().as_secs_f32(), n(sim::What::Birth), n(sim::What::Death), n(sim::What::Love), n(sim::What::Rule), n(sim::What::Clash));
     println!("player: won {}, lost a village {lost} times, holds {had}", won_at.map_or("never".into(), |y| format!("after {y:.1} years")));
     println!("captains: {} killed in fights, {} died otherwise, {} hurt and replaced", fell[0], fell[1], fell[2]);
+    let deals: Vec<(bool, bool, f32)> = (0..s.villages.len()).flat_map(|v| s.partners(v).into_iter().map(move |(o, k)| (v, o, k))).map(|(v, o, k)| (s.kindred(v, o), s.villages[v].realm > 0 && s.villages[v].realm == s.villages[o].realm, k)).collect();
+    println!("trade: {:.0} silver lately, {:.0} between villages loyal to one lord; purses {:.0?}; on the road {}", deals.iter().map(|d| d.2).sum::<f32>() * 0.5, deals.iter().filter(|d| d.0).map(|d| d.2).sum::<f32>() * 0.5, s.market.stalls.iter().map(|m| m.silver).collect::<Vec<_>>(), s.market.carts.len());
+    println!("goods: {}", sim::Good::ALL.iter().map(|&k| { let l: Vec<f32> = (0..s.villages.len()).map(|v| s.store(v, k)).collect(); format!("{} {:.0}/{:.0}/{:.0}", k.spec().name, l.iter().copied().fold(f32::MAX, f32::min), l.iter().sum::<f32>() / l.len() as f32, l.iter().copied().fold(0.0, f32::max)) }).collect::<Vec<_>>().join(", "));
     println!("monuments: {}", s.buildings.iter().filter(|b| b.kind == sim::BKind::Monument).map(|b| format!("{} in {} ({:.0} %)", s.p(b.folk[0]).full(), s.villages[b.village as usize].name, b.built * 100.0)).collect::<Vec<_>>().join(", "));
     println!("learned: {}", s.hosts.iter().filter(|h| h.militia.is_none()).map(|h| format!("{}:{}", h.realm, sim::Knack::ALL.iter().map(|&k| format!("{:.0}", s.knack(h.captain, k) * 100.0)).collect::<Vec<_>>().join("/"))).collect::<Vec<_>>().join("  "));
     let told = |w: &str| s.events.iter().filter(|e| e.text.contains(w)).count();

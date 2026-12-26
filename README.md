@@ -41,6 +41,14 @@ The game saves itself every five minutes and when you leave, to `~/.local/share/
 
 There is no hurry: a land takes several years. A gentle captain wins a village in two or three days of talk and help. A firm one is quicker if the host is strong, and a fierce one takes the village by force. The people remember which it was. Until they are loyal they send no followers, and sullen ones may rise and leave you unless a captain stays with them. In winter the other lords keep to their villages.
 
+## Trade
+
+Trade runs by itself. Every village makes something its surroundings are good for, and prices rise where a thing is scarce and fall where there is plenty. In the morning traders load a cart for wherever it pays best, sell there, and bring something back. Villages loyal to the same lord prefer each other. Nobody sells the last of what they need. Click a trader to see what is on the cart, or press T for the whole land.
+
+## Sailing on
+
+When two villages in three look to you, you can sail for another island or stay in peace. Your captains come along with their families and everything they have learned. One of them leads the landing, and the others wait in the retinue until you call on them. Those who are 55 or older settle down where they are. On each new island the other lords are a little further ahead. The land you left is kept as `land.previous` beside the save, until the next voyage.
+
 ## Captains
 
 Captains learn by doing, and lose what they know only when they die. Choose one to see how far they have come.
@@ -81,6 +89,8 @@ Send a captain to one of your own villages and choose *Put the smithy to work*. 
 - `src/sim/loyal.rs`: how loyal villages are, how fast hearts are won, and risings
 - `src/sim/lords.rs`: what the other lords want in a contested land, and how they go about it
 - `src/sim/captain.rs`: what captains learn and what it is worth. A new skill is a row in `Knack::spec`
+- `src/sim/market.rs`: what villages make, prices, and where traders go. A new kind of goods is a row in `Good::spec`
+- `src/sim/voyage.rs`: the retinue, sailing on to a new island, peace and the roll of honour
 - `src/sim/craft.rs`: ploughs, bows and swords, iron mines, missiles, walls and sieges. A new weapon is a row in `Make::spec`, a new missile a row in `Missile::spec`
 - `src/gfx/`: models, shaders and the renderer
 - `src/ui.rs`, `src/app.rs`, `src/game.rs`, `src/audio.rs`: interface, window, play, sound

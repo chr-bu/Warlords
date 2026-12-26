@@ -15,6 +15,16 @@ pub enum Sel {
     Animal(u32),
     Shoal(usize),
     Wildlife,
+    Retinue,
+    Trade,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Voyage {
+    pub seed: u32,
+    pub tack: u32, // how many other lands were looked at
+    pub rivals: Rivals,
+    pub lead: Option<Pid>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -47,6 +57,8 @@ pub struct Game {
     pub toast: Option<(String, f32)>,
     pub ping: Option<(Vec2, f32)>,
     pub won_seen: bool,
+    /// The plan for a voyage while the player makes up their mind: which land, how the lords there behave, and who leads.
+    pub voyage: Option<Voyage>,
     pub names: Vec<(Vec2, Vec2, usize)>, // where village names are on the screen, to be clicked
     pub fresh_land: bool, // the renderer must reload the ground
     pub splat_age: f32,
@@ -72,7 +84,9 @@ pub struct Game {
 
 pub const MAC: bool = cfg!(target_os = "macos");
 
-const MAGIC: &[u8; 8] = b"WARLRD04";
+const MAGIC: &[u8; 8] = b"WARLRD06";
+const BEFORE_TRADE: &[u8; 8] = b"WARLRD05";
+const BEFORE_SAGA: &[u8; 8] = b"WARLRD04";
 const BEFORE_SKILLS: &[u8; 8] = b"WARLRD03";
 const BEFORE_CRAFTS: &[u8; 8] = b"WARLRD02";
 const BEFORE_WILDLIFE: &[u8; 8] = b"WARLRD01";
@@ -95,20 +109,28 @@ pub fn decode(b: &[u8]) -> Result<Sim, String> {
     // Older saves have the same layout with the last parts missing: add those empty, then fill them.
     let missing = match b.get(..8) {
         Some(m) if m == MAGIC => 0,
-        Some(m) if m == BEFORE_SKILLS => 1,
-        Some(m) if m == BEFORE_CRAFTS => 2,
-        Some(m) if m == BEFORE_WILDLIFE => 3,
+        Some(m) if m == BEFORE_TRADE => 1,
+        Some(m) if m == BEFORE_SAGA => 2,
+        Some(m) if m == BEFORE_SKILLS => 3,
+        Some(m) if m == BEFORE_CRAFTS => 4,
+        Some(m) if m == BEFORE_WILDLIFE => 5,
         _ => return Err("this save is from another version of the game".into()),
     };
     let mut v = b[8..].to_vec();
-    if missing > 2 {
+    if missing > 4 {
         v.extend(postcard::to_stdvec(&Wild::default()).map_err(|e| e.to_string())?);
     }
-    if missing > 1 {
+    if missing > 3 {
         v.extend(postcard::to_stdvec(&Craft::default()).map_err(|e| e.to_string())?);
     }
-    if missing > 0 {
+    if missing > 2 {
         v.push(0); // nobody has learned anything
+    }
+    if missing > 1 {
+        v.extend(postcard::to_stdvec(&Saga::default()).map_err(|e| e.to_string())?);
+    }
+    if missing > 0 {
+        v.extend(postcard::to_stdvec(&Market::default()).map_err(|e| e.to_string())?);
     }
     let mut s: Sim = postcard::from_bytes(&v).map_err(|e| e.to_string())?;
     if s.wild.animals.is_empty() {
@@ -116,6 +138,9 @@ pub fn decode(b: &[u8]) -> Result<Sim, String> {
     }
     if s.craft.towns.is_empty() {
         s.open_mines();
+    }
+    if s.market.stalls.is_empty() {
+        s.open_market();
     }
     s.buildings_dirty = true;
     s.craft.stale = true;
@@ -133,7 +158,7 @@ impl Game {
         let seen = sim.events.len();
         Game {
             sim, decor, goal: cam.clone(), cam, vp: Mat4::IDENTITY, eye: Vec3::ZERO, size: vec2(1.0, 1.0), sel: Sel::None, active, follow: false, speed: 1.0, paused: false,
-            acc: 0.0, mode: Mode::Title, all_news: false, news: true, help: false, borders: true, ask: None, toast: None, ping: None, won_seen, names: vec![], fresh_land: true,
+            acc: 0.0, mode: Mode::Title, all_news: false, news: true, help: false, borders: true, ask: None, toast: None, ping: None, won_seen, voyage: None, names: vec![], fresh_land: true,
             splat_age: 0.0, since_save: 0.0, new_seed: 0, new_rivals: Rivals::Neighbourly, mini: None, quit: false, music: true, sound: true, scale: if MAC { 1.0 } else { 1.1 }, seen,
             sharp: if MAC { 0.7 } else { 1.0 }, sharp_now: 1.0, ease: MAC, light: MAC, log: 0.0,
         }
@@ -146,6 +171,25 @@ impl Game {
         (g.sharp, g.sharp_now, g.ease, g.light, g.log) = (self.sharp, self.sharp_now, self.ease, self.light, self.log);
         g.mode = Mode::Play;
         *self = g;
+    }
+
+    /// Open the choice between sailing on and staying.
+    pub fn plan_voyage(&mut self) {
+        let (go, _) = self.sim.retinue();
+        let lead = self.active.and_then(|a| self.sim.host(a)).map(|h| h.captain).filter(|c| go.contains(c)).or(go.first().copied());
+        self.voyage = Some(Voyage { seed: self.sim.course(0), tack: 0, rivals: self.sim.rivals, lead });
+        self.won_seen = true;
+    }
+    pub fn stay(&mut self) {
+        self.sim.make_peace();
+        self.voyage = None;
+    }
+    pub fn sail(&mut self) {
+        let Some(v) = self.voyage.take() else { return };
+        let s = self.sim.set_sail(v.seed, v.rivals, v.lead);
+        self.enter(s);
+        self.new_seed = v.seed;
+        self.new_rivals = v.rivals;
     }
 
     /// The player's settings, one to a line. They are kept beside the save.
@@ -213,7 +257,7 @@ impl Game {
     }
 
     pub fn update(&mut self, dt: f32) {
-        let run = if self.paused || self.mode == Mode::Menu { 0.0 } else { self.speed };
+        let run = if self.paused || self.mode == Mode::Menu || self.voyage.is_some() { 0.0 } else { self.speed };
         self.acc += dt.min(0.1) * run;
         let t = std::time::Instant::now();
         while self.acc >= DT {
@@ -265,6 +309,9 @@ impl Game {
             if self.sim.host(h).is_none() {
                 self.sel = Sel::None;
             }
+        }
+        if self.sim.won && !self.won_seen && self.mode == Mode::Play {
+            self.plan_voyage();
         }
         if let Some(t) = &mut self.toast {
             t.1 -= dt;
@@ -519,10 +566,10 @@ mod tests {
     #[test]
     fn saves_from_before_the_wildlife_still_open() {
         let mut a = Sim::new(11, Rivals::None);
-        (a.wild, a.craft) = (Wild::default(), Craft::default());
+        (a.wild, a.craft, a.market) = (Wild::default(), Craft::default(), Market::default());
         a.deer = (0..40).map(|k| { let p = a.villages[0].c + vec2(k as f32, 60.0); Beast { pos: p, prev: p, yaw: 0.0, goal: p, t: 0.0, owner: 0, shade: 0 } }).collect();
         let mut old = encode(&a).unwrap();
-        old.truncate(old.len() - postcard::to_stdvec(&Wild::default()).unwrap().len() - postcard::to_stdvec(&Craft::default()).unwrap().len() - 1);
+        old.truncate(old.len() - postcard::to_stdvec(&Wild::default()).unwrap().len() - postcard::to_stdvec(&Craft::default()).unwrap().len() - 1 - SAGA);
         old[..8].copy_from_slice(BEFORE_WILDLIFE);
         let mut b = decode(&old).unwrap();
         assert_eq!(a.live, b.live);
@@ -592,6 +639,7 @@ mod tests {
         }
         (s, a, b)
     }
+    const SAGA: usize = 4 + 2; // bytes of an empty one, and of an empty market
     fn run(s: &mut Sim, seconds: usize) {
         for _ in 0..seconds * 20 {
             s.tick();
@@ -994,8 +1042,9 @@ mod tests {
         let mut a = Sim::new(11, Rivals::Contested);
         run(&mut a, 20);
         a.skills.clear();
+        a.market = Market::default();
         let mut old = encode(&a).unwrap();
-        old.truncate(old.len() - 1);
+        old.truncate(old.len() - 1 - SAGA);
         old[..8].copy_from_slice(BEFORE_SKILLS);
         let b = decode(&old).unwrap();
         assert!(b.live == a.live && b.craft.towns.len() == a.craft.towns.len() && b.skills.is_empty());
@@ -1118,6 +1167,208 @@ mod tests {
                 assert!((0..1024).step_by(8).all(|k| [vec2(k as f32, 3.0), vec2(k as f32, 1020.0), vec2(3.0, k as f32), vec2(1020.0, k as f32)].into_iter().all(|p| s.world.h(p) < 0.0)));
             }
         }
+    }
+
+    #[test]
+    fn the_retinue_sails_on() {
+        let mut s = Sim::new(7, Rivals::Contested);
+        let v = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        for _ in 0..3 {
+            let h = s.raise_captain(v, PLAYER).unwrap();
+            s.muster(h, v, 3);
+        }
+        let caps: Vec<Pid> = s.hosts.iter().filter(|h| h.realm == PLAYER).map(|h| h.captain).collect();
+        for (k, &c) in caps.iter().enumerate() {
+            s.skills.insert(c, vec![0.1, 0.2 * k as f32, 0.3]);
+        }
+        run(&mut s, 60);
+        // One grows old, one falls, and the others sail.
+        let day = s.day;
+        s.pm(caps[0]).born = day - 58.0 * YEAR;
+        for &c in &caps[1..] {
+            s.pm(c).born = day - 35.0 * YEAR;
+        }
+        while s.p(caps[1]).dead.is_none() {
+            s.hurt(caps[1], 90.0, true);
+        }
+        // Wounded with nobody left to lead: home to recover, but not forgotten.
+        let h = s.p(caps[3]).host.unwrap();
+        for m in s.host(h).unwrap().members.clone() {
+            s.leave_host(m);
+        }
+        while s.p(caps[3]).host.is_some() {
+            s.rng = Rng::new(s.rng.below(1 << 30) as u64);
+            let was = s.p(caps[3]).health;
+            s.pm(caps[3]).health = was.max(30.0);
+            s.hurt(caps[3], 10.0, false);
+            assert!(s.p(caps[3]).dead.is_none());
+        }
+        assert!(s.saga.waiting == [caps[3]] && s.call_up(caps[3], v).is_none());
+        assert!(s.saga.roll.len() == 1 && s.saga.roll[0].end == End::Fell && s.saga.roll[0].name == s.p(caps[1]).full());
+        let (go, stay) = s.retinue();
+        assert!(go.contains(&caps[2]) && go.contains(&caps[3]) && stay.contains(&caps[0]));
+        let old = s.p(caps[2]).clone();
+        let kin = s.household(caps[2]);
+        let seed = s.course(0);
+        println!("next land {seed}");
+        assert!(crate::isle::Shape::of(seed) != crate::isle::Shape::of(7));
+        let mut n = s.set_sail(seed, Rivals::Contested, Some(caps[2]));
+        // The leader stands there with a host, and is the same person.
+        let h = n.hosts.iter().find(|h| h.realm == PLAYER).unwrap();
+        let (id, l) = (h.id, h.captain);
+        let p = n.p(l);
+        assert!(p.full() == old.full() && p.traits == old.traits && (p.age(n.day) - 35.0).abs() < 0.1 && p.captain && h.size() == 11);
+        assert!(n.skills[&l] == s.skills[&caps[2]] && p.log.len() >= old.log.len());
+        assert!(p.spouse.is_some() == old.spouse.is_some_and(|x| kin.contains(&x)));
+        if let Some(m) = p.spouse {
+            assert!(n.p(m).spouse == Some(l) && n.p(m).home == p.home);
+        }
+        assert_eq!(n.household(l).len(), kin.len());
+        // The other waits, is left alone by those who look for followers, and comes when called.
+        assert!(n.saga.waiting.len() == go.len() - 1 && n.captains(PLAYER) == 1);
+        let w = n.saga.waiting[0];
+        let v = n.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        n.muster(id, v, 500);
+        assert!(n.p(w).host.is_none());
+        assert!(decode(&encode(&n).unwrap()).unwrap().saga.waiting == n.saga.waiting);
+        let c = n.call_up(w, v).unwrap();
+        assert!(n.host(c).unwrap().captain == w && !n.saga.waiting.contains(&w));
+        assert!(n.saga.isles.len() == 1 && n.saga.roll.iter().any(|l| l.end == End::Settled && l.name == s.p(caps[0]).full()));
+        // The lords have had a head start, but a third of the land is free.
+        assert!((2..5).any(|r| n.holdings(r) > 1) && n.holdings(0) * 3 >= n.villages.len());
+        assert!(n.hosts.iter().filter(|h| h.realm > PLAYER).all(|h| n.skills.contains_key(&h.captain)));
+        // Everybody lives where it says.
+        run(&mut n, 300);
+        assert!(n.live.iter().all(|&i| n.buildings[n.p(i).home as usize].folk.contains(&i)));
+    }
+
+    #[test]
+    fn villages_trade_and_nobody_is_cheated() {
+        let mut s = Sim::new(7, Rivals::None);
+        let n = s.villages.len();
+        // Neighbours are not all known for the same thing.
+        let mut kinds: Vec<Good> = s.market.stalls.iter().map(|m| m.craft).collect();
+        kinds.sort_by_key(|&g| g as usize);
+        kinds.dedup();
+        assert!(kinds.len() >= 6 && kinds.iter().all(|g| g.special()));
+        // Loading, dealing and unloading only move things about.
+        let all = |s: &Sim| Good::ALL.map(|g| (0..n).map(|v| s.store(v, g)).sum::<f32>() + s.market.carts.values().flat_map(|l| &l.goods).filter(|l| l.0 == g).map(|l| l.1).sum::<f32>());
+        let silver = |s: &Sim| s.market.stalls.iter().map(|m| m.silver).sum::<f32>();
+        let (was, purse) = (all(&s), silver(&s));
+        let mut trips = 0;
+        for v in 0..n {
+            for id in s.villages[v].folk.clone().into_iter().filter(|&p| s.p(p).job == Job::Trader).collect::<Vec<_>>() {
+                if let Some(to) = s.set_out(id, v) {
+                    s.trade(id, v, to);
+                    s.unload(id);
+                    trips += 1;
+                }
+            }
+        }
+        assert!(trips > n / 2 && s.market.carts.is_empty());
+        assert!(all(&s).iter().zip(was).all(|(a, b)| (a - b).abs() < 0.1 + b * 0.001) && (silver(&s) - purse).abs() < 1.0);
+        // Scarce is dear.
+        let dear = s.worth(0, Good::Iron);
+        s.craft.towns[0].iron += 60.0;
+        assert!(s.worth(0, Good::Iron) < dear);
+        // After a while most villages have things from elsewhere, and nobody goes hungry for it.
+        run(&mut s, 6 * 240);
+        let abroad = (0..n).filter(|&v| Good::ALL.into_iter().any(|g| g.special() && g != s.market.stalls[v].craft && s.store(v, g) >= 1.0)).count();
+        println!("{abroad} of {n} have goods from elsewhere; silver {:.0?}", s.market.stalls.iter().map(|m| m.silver).collect::<Vec<_>>());
+        assert!(abroad * 4 >= n * 3);
+        assert!(s.villages.iter().all(|v| v.food > 0.0));
+        // Even a village without a coin has sound prices.
+        s.market.stalls[1].silver = -0.00001;
+        assert!((0..n).all(|v| Good::ALL.into_iter().all(|g| s.worth(v, g).is_finite() && s.worth(v, g) > 0.0 && s.store(v, g) >= 0.0)));
+        s.market.stalls[1].silver = 0.0;
+        run(&mut s, 2 * 240);
+        assert!(s.market.stalls.iter().all(|m| m.silver.is_finite() && m.silver >= 0.0));
+        let b = decode(&encode(&s).unwrap()).unwrap();
+        assert!(b.market.stalls.len() == n && b.market.carts.len() == s.market.carts.len());
+    }
+
+    #[test]
+    fn villages_with_the_same_lord_rather_trade_with_each_other() {
+        // The same land twice: once all free, once divided between two lords. How much stays within a half?
+        let within = |lords: bool, seed: u32| {
+            let mut s = Sim::new(seed, Rivals::None);
+            s.hosts.clear();
+            for p in &mut s.people {
+                (p.host, p.captain) = (None, false);
+            }
+            let half = |v: usize| if v % 2 == 0 { 2u8 } else { 3 };
+            let (mut own, mut other) = (0.0, 0.0);
+            for _ in 0..6 {
+                for v in 0..s.villages.len() {
+                    s.villages[v].realm = if lords { half(v) } else { 0 };
+                    s.villages[v].hearts = [70.0; REALMS];
+                }
+                run(&mut s, 240);
+                s.hosts.clear();
+            }
+            for v in 0..s.villages.len() {
+                for (o, k) in s.partners(v) {
+                    if half(v) == half(o) { own += k } else { other += k }
+                }
+            }
+            (own, other)
+        };
+        let sum = |lords: bool| {
+            let l: Vec<(f32, f32)> = [7, 3, 11, 2].into_par_iter().map(|k| within(lords, k)).collect();
+            let (a, b) = l.iter().fold((0.0, 0.0), |s, l| (s.0 + l.0, s.1 + l.1));
+            a / (a + b)
+        };
+        let (free, led) = (sum(false), sum(true));
+        println!("within the same half: {:.0} % when free, {:.0} % under lords", free * 100.0, led * 100.0);
+        assert!(led > free + 0.08 && led < 0.9);
+    }
+
+    #[test]
+    fn one_voyage_after_another() {
+        let mut g = Game::new(Sim::new(7, Rivals::Neighbourly));
+        for k in 1..=4 {
+            let mine = g.sim.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+            let h = g.sim.raise_captain(mine, PLAYER).unwrap();
+            g.active = Some(h);
+            let lead = g.sim.p(g.sim.host(h).unwrap().captain).full();
+            run(&mut g.sim, 250);
+            let now = crate::isle::Shape::of(g.sim.world.seed);
+            g.sim.won = true;
+            g.plan_voyage();
+            // Everybody who can sail is counted, and no more than there is room for.
+            let (go, stay) = g.sim.retinue();
+            assert!(!go.is_empty() && go.len() <= voyage::BERTHS && stay.iter().all(|c| !go.contains(c)));
+            let leads = g.voyage.unwrap().lead.map(|l| g.sim.p(l).full()).unwrap();
+            assert!(leads == lead || g.sim.saga.roll.iter().any(|l| l.name == lead) || !go.iter().any(|&c| g.sim.p(c).full() == lead));
+            g.sail();
+            let s = &g.sim;
+            println!("voyage {k}: {:?}, {leads} leads {} captains, roll {}, lords hold {:?}", crate::isle::Shape::of(s.world.seed), go.len(), s.saga.roll.len(), (2..5).map(|r| s.holdings(r)).collect::<Vec<_>>());
+            assert!(s.saga.isles.len() == k && crate::isle::Shape::of(s.world.seed) != now && !s.won && g.voyage.is_none() && !g.won_seen);
+            assert!(s.p(s.hosts.iter().find(|h| h.realm == PLAYER).unwrap().captain).full() == leads);
+            assert!(s.saga.waiting.len() == go.len() - 1 && s.holdings(PLAYER) == 1 && s.holdings(0) * 3 >= s.villages.len());
+        }
+    }
+
+    #[test]
+    fn peace_after_a_victory_holds() {
+        let mut s = Sim::new(11, Rivals::Contested);
+        run(&mut s, 240);
+        let n = s.villages.len();
+        for v in 0..n {
+            if s.villages[v].realm == 0 || (s.villages[v].realm > PLAYER && s.holdings(PLAYER) * 3 < n * 2 && s.holdings(s.villages[v].realm) > 1) {
+                s.villages[v].realm = PLAYER;
+                s.villages[v].hearts = [0.0, 80.0, 0.0, 0.0, 0.0];
+            }
+        }
+        assert!(!s.won);
+        run(&mut s, 25);
+        assert!(s.won && s.temper() == Rivals::Contested);
+        s.make_peace();
+        assert!(s.temper() == Rivals::Neighbourly && told(&s, "have made peace"));
+        let mine: Vec<usize> = (0..n).filter(|&v| s.villages[v].realm == PLAYER).collect();
+        run(&mut s, 5 * 240);
+        assert!(mine.iter().all(|&v| s.villages[v].realm == PLAYER));
+        assert!(s.lords.iter().all(|l| l.plans.is_empty()) && !told(&s, "means to march"));
     }
 
     #[test]

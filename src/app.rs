@@ -290,6 +290,8 @@ impl ApplicationHandler for App {
                         g.paused = false;
                     }
                     KeyCode::KeyN => g.meet_someone(),
+                    KeyCode::KeyT => g.sel = if g.sel == Sel::Trade { Sel::None } else { Sel::Trade },
+                    KeyCode::KeyR => g.sel = if g.sel == Sel::Retinue { Sel::None } else { Sel::Retinue },
                     KeyCode::KeyV => g.sel = if g.sel == Sel::Wildlife { Sel::None } else { Sel::Wildlife },
                     KeyCode::KeyF => g.follow = !g.follow,
                     KeyCode::KeyB => g.borders = !g.borders,

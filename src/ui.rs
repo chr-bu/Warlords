@@ -96,20 +96,8 @@ pub fn draw(ctx: &egui::Context, g: &mut Game) {
     if g.help {
         help(ctx, g);
     }
-    if g.sim.won && !g.won_seen {
-        egui::Area::new("won".into()).anchor(Align2::CENTER_CENTER, vec2(0.0, -60.0)).show(ctx, |ui| {
-            frame().inner_margin(Margin::same(32)).show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("The balance has tipped").size(44.0).color(GOLD));
-                    ui.label("Most of the land now looks to you, and there is peace.");
-                    ui.label("Life goes on. Stay as long as you like, or sail for a new land.");
-                    ui.add_space(8.0);
-                    if ui.button("Carry on").clicked() {
-                        g.won_seen = true;
-                    }
-                });
-            });
-        });
+    if g.voyage.is_some() {
+        voyage(ctx, g);
     }
     if let Some((t, left)) = &g.toast {
         egui::Area::new("toast".into()).anchor(Align2::CENTER_TOP, vec2(0.0, 118.0)).interactable(false).show(ctx, |ui| {
@@ -117,6 +105,122 @@ pub fn draw(ctx: &egui::Context, g: &mut Game) {
             frame().show(ui, |ui| ui.label(t));
         });
     }
+}
+
+/// "Gorm Fairbank, 41, renowned fighter, with 3 of the family"
+fn mate(s: &Sim, c: Pid) -> String {
+    let home = s.household(c).len();
+    let kin = match home { 0 => String::new(), n => format!(", and {n} of the family") };
+    format!("{}, {}, {}{kin}", s.p(c).full(), s.p(c).age(s.day) as u32, s.repute(c))
+}
+
+fn voyage(ctx: &egui::Context, g: &mut Game) {
+    let Some(mut v) = g.voyage else { return };
+    let (go, stay) = g.sim.retinue();
+    let peace = g.sim.saga.peace || g.sim.rivals == Rivals::None;
+    let (mut sail, mut rest) = (false, false);
+    egui::Area::new("voyage".into()).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).order(egui::Order::Foreground).show(ctx, |ui| {
+        frame().fill(PANEL.to_opaque()).inner_margin(Margin::symmetric(40, 26)).show(ui, |ui| {
+            ui.set_width(520.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("The balance has tipped").size(38.0).color(GOLD));
+                ui.label("Most of this land looks to you. Beyond the horizon lies another.");
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Next land:").color(DIM));
+                ui.label(crate::isle::Shape::of(v.seed).title());
+                if ui.button("Another course").clicked() {
+                    v.tack += 1;
+                    v.seed = g.sim.course(v.tack);
+                }
+            });
+            ui.horizontal(|ui| {
+                for (r, n, t) in RIVALS {
+                    ui.radio_value(&mut v.rivals, r, n).on_hover_text(t);
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new("Who goes ashore first?").color(DIM));
+            for &c in &go {
+                ui.radio_value(&mut v.lead, Some(c), mate(&g.sim, c));
+            }
+            if !stay.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new("Staying here to grow old in peace").color(DIM));
+                for &c in &stay {
+                    ui.label(format!("{}, {}, {}", g.sim.p(c).full(), g.sim.p(c).age(g.sim.day) as u32, g.sim.repute(c)));
+                }
+            }
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                sail = ui.add_sized([340.0, 40.0], egui::Button::new(RichText::new("Sail on").size(22.0))).clicked();
+                rest = ui.add_sized([340.0, 34.0], egui::Button::new(if peace { "Stay a while" } else { "Stay a while, and make peace" })).on_hover_text("You can sail later from the menu.").clicked();
+            });
+        });
+    });
+    g.voyage = Some(v);
+    if rest {
+        g.stay();
+    }
+    if sail {
+        // The land as it was left is kept beside the save.
+        g.save(true);
+        Game::keep_old_save();
+        g.sail();
+        g.save(false);
+    }
+}
+
+fn retinue(ui: &mut egui::Ui, g: &mut Game, next: &mut Option<Sel>) {
+    let s = &g.sim;
+    ui.label(RichText::new("Your retinue").heading().color(GOLD));
+    let n = s.saga.isles.len();
+    ui.label(RichText::new(match n { 0 => "On your first island.".into(), n => format!("On your {} island.", nth(n + 1)) }).small().color(DIM));
+    egui::ScrollArea::vertical().max_height(520.0).show(ui, |ui| {
+        ui.set_width(380.0);
+        let head = |ui: &mut egui::Ui, t: &str| {
+            ui.add_space(6.0);
+            ui.label(RichText::new(t).color(DIM));
+        };
+        let mut one = |ui: &mut egui::Ui, c: Pid| {
+            if link(ui, s.p(c).full()) {
+                *next = Some(Sel::Person(c));
+            }
+            ui.label(RichText::new(format!("{}, {}", s.p(c).age(s.day) as u32, s.repute(c))).small());
+        };
+        head(ui, "In command");
+        for h in s.hosts.iter().filter(|h| h.realm == PLAYER && h.militia.is_none()) {
+            one(ui, h.captain);
+        }
+        if !s.saga.waiting.is_empty() {
+            head(ui, "Waiting for your call");
+            for &c in &s.saga.waiting {
+                one(ui, c);
+            }
+            ui.label(RichText::new("Call them from a village that is loyal to you.").small().color(DIM));
+        }
+        if !s.saga.roll.is_empty() {
+            head(ui, "Roll of honour");
+            for l in s.saga.roll.iter().rev() {
+                ui.label(RichText::new(&l.name).color(INK));
+                let how = match l.end { End::Fell => "Fell in battle at", End::Died => "Died at", End::Settled => "Settled at" };
+                let place = if l.isle as usize == n { String::new() } else { format!(" on the {} island", nth(l.isle as usize + 1)) };
+                let mut what = l.what.clone();
+                what[..1].make_ascii_uppercase();
+                ui.label(RichText::new(format!("{what}. {how} {}{place}, aged {}.", l.place, l.age)).small().color(DIM));
+            }
+        }
+        if n > 0 {
+            head(ui, "Lands you have left");
+            for i in &s.saga.isles {
+                ui.label(RichText::new(format!("The land of {}, after {:.1} years", i.home, i.years)).small());
+            }
+        }
+    });
+}
+fn nth(n: usize) -> String {
+    ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"].get(n - 1).map_or(format!("{n}th"), |s| s.to_string())
 }
 
 fn pt(ctx: &egui::Context, p: V2) -> Pos2 {
@@ -228,6 +332,9 @@ fn top(ctx: &egui::Context, g: &mut Game) {
                                 g.paused = false;
                             }
                         }
+                        if ui.button("Retinue").on_hover_text("Your captains, and those who are gone (R)").clicked() {
+                            g.sel = if g.sel == Sel::Retinue { Sel::None } else { Sel::Retinue };
+                        }
                     });
                     ui.horizontal(|ui| {
                         if ui.button("Meet someone").on_hover_text("Follow a villager for a while (N)").clicked() {
@@ -270,7 +377,7 @@ fn balance(ui: &mut egui::Ui, g: &Game) {
         p.rect_filled(Rect::from_center_size(pan + vec2(0.0, 2.0), vec2(38.0, 4.0)), 2.0, GOLD);
         p.text(pan + vec2(0.0, -10.0), Align2::CENTER_CENTER, k.to_string(), FontId::proportional(19.0), col.lerp_to_gamma(Color32::WHITE, 0.35));
     }
-    resp.on_hover_text(format!("{mine} of {n} villages look to you. Peace comes at {need}."));
+    resp.on_hover_text(format!("{mine} of {n} villages look to you. At {need} you can sail on, or make peace."));
 }
 
 fn card(ctx: &egui::Context, g: &mut Game) {
@@ -290,6 +397,8 @@ fn card(ctx: &egui::Context, g: &mut Game) {
                 Sel::Animal(a) => animal(ui, g, a, &mut next),
                 Sel::Shoal(k) => shoal(ui, g, k),
                 Sel::Wildlife => wildlife(ui, g, &mut next),
+                Sel::Retinue => retinue(ui, g, &mut next),
+                Sel::Trade => trade(ui, g, &mut next),
                 Sel::None => {}
             }
             ui.add_space(4.0);
@@ -447,6 +556,27 @@ fn village(ui: &mut egui::Ui, g: &mut Game, v: usize, next: &mut Option<Sel>) {
         let mine = if t.mine.is_some() { " (from its own mine)" } else { "" };
         ui.label(format!("Iron {:.0}{mine}{}{}", t.iron, if made.is_empty() { "" } else { "   At the smithy: " }, made.join(", ")));
     }
+    let m = &s.market.stalls[v];
+    let foreign: Vec<&str> = Good::ALL.into_iter().filter(|&k| k.special() && k != m.craft && s.store(v, k) >= 1.0).map(|k| k.spec().name).collect();
+    ui.label(format!("Known for its {}. Silver {:.0}.", m.craft.spec().name, m.silver));
+    if !foreign.is_empty() {
+        ui.label(format!("From elsewhere: {}.", market::listing(&foreign)));
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 7.0;
+        ui.label(RichText::new("Trades most with").color(DIM));
+        for (o, _) in s.partners(v).into_iter().take(3) {
+            if link(ui, &s.villages[o].name) {
+                *next = Some(Sel::Village(o));
+            }
+        }
+        if m.partners.is_empty() {
+            ui.label("nobody yet");
+        }
+        if link(ui, "(all trade)") {
+            *next = Some(Sel::Trade);
+        }
+    });
     if let Some(w) = &t.wall {
         ui.label(match (w.whole(), w.gate < 1.0) {
             (false, _) => format!("Walls {:.0} % built", w.share() * 100.0),
@@ -518,9 +648,17 @@ fn village(ui: &mut egui::Ui, g: &mut Game, v: usize, next: &mut Option<Sel>) {
     let s = &g.sim;
     if ours {
         let (have, lim) = (s.captains(PLAYER), s.captain_limit(PLAYER));
-        let r = ui.add_enabled(have < lim && s.loyal(v), egui::Button::new("Name a new captain")).on_disabled_hover_text("Every second village that is loyal to you lets you name another captain.");
-        if r.clicked() {
-            if let Some(h) = g.sim.raise_captain(v, PLAYER) {
+        let ready = have < lim && s.loyal(v);
+        let mut call = None;
+        for &c in &s.saga.waiting {
+            let hurt = if s.fit_to_lead(c) { "" } else { ", recovering" };
+            if ui.add_enabled(ready && s.fit_to_lead(c), egui::Button::new(format!("Call on {}, {}{hurt}", s.p(c).name, s.repute(c)))).on_disabled_hover_text("Every second village that is loyal to you gives room for another captain.").clicked() {
+                call = Some(c);
+            }
+        }
+        let r = ui.add_enabled(ready, egui::Button::new("Name a new captain")).on_disabled_hover_text("Every second village that is loyal to you lets you name another captain.");
+        if call.is_some() || r.clicked() {
+            if let Some(h) = match call { Some(c) => g.sim.call_up(c, v), None => g.sim.raise_captain(v, PLAYER) } {
                 g.sim.muster(h, v, 5);
                 g.active = Some(h);
                 g.sel = Sel::Host(h);
@@ -647,6 +785,60 @@ fn shoal(ui: &mut egui::Ui, g: &mut Game, k: usize) {
 }
 
 /// How every kind of animal is getting on, with a line for the last few years.
+/// What is made where, where it is dear, and who deals with whom.
+fn trade(ui: &mut egui::Ui, g: &mut Game, next: &mut Option<Sel>) {
+    let s = &g.sim;
+    let n = s.villages.len();
+    ui.label(RichText::new("Trade").heading().color(GOLD));
+    let road = s.market.carts.len();
+    ui.label(RichText::new(format!("{road} trader{} on the road. Villages with the same lord rather deal with each other.", if road == 1 { "" } else { "s" })).small().color(DIM));
+    ui.add_space(4.0);
+    egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+        ui.set_width(380.0);
+        egui::Grid::new("goods").num_columns(3).spacing([12.0, 5.0]).show(ui, |ui| {
+            for t in ["", "Cheapest", "Dearest"] {
+                ui.label(RichText::new(t).small().color(DIM));
+            }
+            ui.end_row();
+            for k in Good::ALL {
+                let by = |a: &usize, b: &usize| s.worth(*a, k).total_cmp(&s.worth(*b, k));
+                let (lo, hi) = ((0..n).min_by(by).unwrap(), (0..n).max_by(by).unwrap());
+                let mut name = k.spec().name.to_string();
+                name[..1].make_ascii_uppercase();
+                ui.label(name);
+                for v in [lo, hi] {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        if link(ui, &s.villages[v].name) {
+                            *next = Some(Sel::Village(v));
+                        }
+                        ui.label(RichText::new(format!("{:.1}", s.worth(v, k))).small().color(DIM));
+                    });
+                }
+                ui.end_row();
+            }
+        });
+        let mut roads: Vec<(f32, usize, usize)> = (0..n).flat_map(|v| s.partners(v).into_iter().filter(move |p| p.0 > v).map(move |(o, k)| (k, v, o))).collect();
+        roads.sort_by(|a, b| b.0.total_cmp(&a.0));
+        if !roads.is_empty() {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Busiest lately").color(DIM));
+        }
+        for (_, a, b) in roads.into_iter().take(6) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                if link(ui, &s.villages[a].name) {
+                    *next = Some(Sel::Village(a));
+                }
+                ui.label("and");
+                if link(ui, &s.villages[b].name) {
+                    *next = Some(Sel::Village(b));
+                }
+            });
+        }
+    });
+}
+
 fn wildlife(ui: &mut egui::Ui, g: &mut Game, next: &mut Option<Sel>) {
     let w = &g.sim.wild;
     ui.label(RichText::new("Wildlife").heading().color(GOLD));
@@ -1025,7 +1217,7 @@ const MAC_KEYS: &[(&str, &str)] = &[
     ("Twist, Q, E", "Turn the view"),
     ("Shift + two fingers", "Turn and tilt the view"),
     ("Pinch", "Closer and further away"),
-    ("N, V", "Meet someone, see the wildlife"),
+    ("N, V, T, R", "Meet someone, see the wildlife, the trade, your retinue"),
     ("F", "Follow whoever is chosen"),
     ("Tab", "Next captain, or click their box below"),
     ("H", "Back to your first village"),
@@ -1039,7 +1231,7 @@ const PC_KEYS: &[(&str, &str)] = &[
     ("Left drag, WASD", "Move over the land"),
     ("Right drag, Q, E", "Turn and tilt the view"),
     ("Wheel", "Closer and further away"),
-    ("N, V", "Meet someone, see the wildlife"),
+    ("N, V, T, R", "Meet someone, see the wildlife, the trade, your retinue"),
     ("F", "Follow whoever is chosen"),
     ("Tab", "Next captain, or click their box below"),
     ("H", "Back to your first village"),
@@ -1055,7 +1247,7 @@ fn help(ctx: &egui::Context, g: &mut Game) {
             ui.set_width(620.0);
             ui.label(RichText::new("Welcome").size(34.0).color(GOLD));
             ui.label("One village looks to you, and a captain is waiting by the fire. Everyone you see has a name, a family and work to do.");
-            ui.label("Choose your captain below, then right-click another village to send them there. Win two villages in three and there will be peace. There is no hurry, and you cannot lose.");
+            ui.label("Choose your captain below, then right-click another village to send them there. Win two villages in three and you can sail on to another land with your captains, or stay in peace. There is no hurry, and you cannot lose.");
             ui.add_space(8.0);
             egui::Grid::new("keys").num_columns(2).spacing([24.0, 5.0]).show(ui, |ui| {
                 for (k, t) in KEYS {
@@ -1073,12 +1265,13 @@ fn help(ctx: &egui::Context, g: &mut Game) {
     });
 }
 
+const RIVALS: [(Rivals, &str, &str); 3] = [
+    (Rivals::None, "Alone", "No other lords. Every village is free to choose you."),
+    (Rivals::Neighbourly, "Neighbours", "Three other lords, who only court free villages."),
+    (Rivals::Contested, "Rivals", "Three other lords with plans of their own. They join forces, march on your villages and come to the aid of theirs."),
+];
 fn rivals(ui: &mut egui::Ui, g: &mut Game) {
-    for (r, n, t) in [
-        (Rivals::None, "Alone", "No other lords. Every village is free to choose you."),
-        (Rivals::Neighbourly, "Neighbours", "Three other lords, who only court free villages."),
-        (Rivals::Contested, "Rivals", "Three other lords with plans of their own. They join forces, march on your villages and come to the aid of theirs."),
-    ] {
+    for (r, n, t) in RIVALS {
         ui.radio_value(&mut g.new_rivals, r, n).on_hover_text(t);
     }
 }
@@ -1134,6 +1327,10 @@ fn menu(ctx: &egui::Context, g: &mut Game) {
                 ui.label(RichText::new("Resting").size(34.0).color(GOLD));
                 if ui.button("Back to the land").clicked() {
                     g.mode = Mode::Play;
+                }
+                if g.sim.won && ui.button("Sail for a new land").clicked() {
+                    g.mode = Mode::Play;
+                    g.plan_voyage();
                 }
                 if ui.button("Save").clicked() {
                     g.save(true);
@@ -1276,6 +1473,32 @@ mod tests {
 
     fn press(ctx: &egui::Context, g: &mut Game, pos: Pos2, pressed: bool) {
         pass(ctx, g, vec![egui::Event::PointerMoved(pos), egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() }]);
+    }
+
+    #[test]
+    fn the_choice_after_a_victory() {
+        let (ctx, mut g) = game();
+        g.sim.rivals = Rivals::Contested;
+        g.sim.won = true;
+        g.update(0.01);
+        let was = g.voyage.unwrap().seed;
+        click(&ctx, &mut g, "Another course");
+        assert!(g.voyage.unwrap().seed != was);
+        // Time stands still while they think about it.
+        let t = g.sim.ticks;
+        (0..20).for_each(|_| g.update(0.1));
+        assert_eq!(g.sim.ticks, t);
+        click(&ctx, &mut g, "Stay a while, and make peace");
+        assert!(g.voyage.is_none() && g.sim.saga.peace);
+        (0..20).for_each(|_| g.update(0.1));
+        assert!(g.voyage.is_none() && g.sim.ticks > t);
+        // It can be had again from the menu, and the retinue has a page of its own.
+        g.mode = Mode::Menu;
+        click(&ctx, &mut g, "Sail for a new land");
+        assert!(g.voyage.is_some() && g.mode == Mode::Play);
+        g.voyage = None;
+        click(&ctx, &mut g, "Retinue");
+        assert!(g.sel == Sel::Retinue);
     }
 
     #[test]

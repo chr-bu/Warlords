@@ -116,7 +116,7 @@ impl Sim {
         self.hosts.iter().filter(|h| h.realm == realm && h.militia.is_none()).count()
     }
 
-    fn new_host(&mut self, realm: u8, captain: Pid) -> u32 {
+    pub(super) fn new_host(&mut self, realm: u8, captain: Pid) -> u32 {
         let id = self.ticks as u32 * 8 + self.hosts.iter().filter(|h| h.id / 8 == self.ticks as u32).count() as u32;
         let id = (id..).find(|i| self.host(*i).is_none()).unwrap();
         let c = self.villages[self.p(captain).village as usize].c;
@@ -180,7 +180,7 @@ impl Sim {
         let best = ids.into_iter().filter(|&i| {
             let p = self.p(i);
             let a = p.age(day);
-            p.host.is_none() && (20.0..52.0).contains(&a) && p.health > 70.0
+            p.host.is_none() && (20.0..52.0).contains(&a) && p.health > 70.0 && !self.waits(i)
         }).max_by(|&a, &b| {
             let f = |i: Pid| {
                 let p = self.p(i);
@@ -203,7 +203,7 @@ impl Sim {
         let mut c: Vec<(f32, Pid)> = self.villages[v].folk.iter().filter_map(|&i| {
             let p = self.p(i);
             let a = p.age(day);
-            if p.host.is_some() || !(16.0..56.0).contains(&a) || p.health < 70.0 || p.job == Job::Keeper {
+            if p.host.is_some() || !(16.0..56.0).contains(&a) || p.health < 70.0 || p.job == Job::Keeper || self.waits(i) {
                 return None;
             }
             let kids = p.children.iter().filter(|&&c| self.p(c).age(day) < 12.0).count() as f32;
@@ -377,7 +377,8 @@ impl Sim {
                     s(a).total_cmp(&s(b))
                 });
                 if let Some(v) = v {
-                    if let Some(h) = self.raise_captain(v, PLAYER) {
+                    let next = self.saga.waiting.iter().copied().find(|&w| self.fit_to_lead(w)).and_then(|w| self.call_up(w, v));
+                    if let Some(h) = next.or_else(|| self.raise_captain(v, PLAYER)) {
                         self.muster(h, v, 6);
                     }
                 }
@@ -385,7 +386,7 @@ impl Sim {
             if !self.won && self.holdings(PLAYER) * 3 >= self.villages.len() * 2 {
                 self.won = true;
                 let c = self.villages.iter().find(|v| v.realm == PLAYER).unwrap().c;
-                self.tell(What::Rule, c, None, PLAYER, "The balance has tipped: the land is yours, and at peace.".into());
+                self.tell(What::Rule, c, None, PLAYER, "The balance has tipped: most of the land looks to you.".into());
             }
         }
     }
@@ -824,7 +825,7 @@ impl Sim {
                 self.tell(What::Rule, pos, Some(cap), PLAYER, format!("{lord} has no village left. {n} has laid down the banner, and the host has gone home."));
                 return self.disband(id);
             }
-            if self.rivals != Rivals::Contested {
+            if self.temper() != Rivals::Contested {
                 self.rival(id);
             }
         }
@@ -867,7 +868,7 @@ impl Sim {
                 Posture::Fierce => t >= 2.0,
             }
         } else {
-            self.rivals == Rivals::Contested && stronger && t >= 8.0
+            self.temper() == Rivals::Contested && stronger && t >= 8.0
         };
         let leave = (weaker && t >= if pressed { 3.0 } else { 20.0 }) || (visitor && !stronger && t >= 40.0) || (visitor && t >= 120.0);
         let (foe_id, foe_cap, foe_realm, first) = (foe.id, foe.captain, foe.realm, me.facing.is_none() && foe.facing.is_none());

@@ -4,6 +4,10 @@ use crate::isle::Shape;
 
 impl Sim {
     pub fn new(seed: u32, rivals: Rivals) -> Sim {
+        Sim::found(seed, rivals, None)
+    }
+    /// A new land, with or without people who come to it from another.
+    pub fn found(seed: u32, rivals: Rivals, crew: Option<voyage::Crew>) -> Sim {
         let mut s = Sim {
             world: World::generate(seed),
             rng: Rng::new(seed as u64 * 31 + 7),
@@ -28,6 +32,8 @@ impl Sim {
             wild: Wild::default(),
             craft: Craft::default(),
             skills: Default::default(),
+            saga: Default::default(),
+            market: Default::default(),
             lords: vec![],
             search: Search::default(),
             crowd: vec![],
@@ -43,11 +49,13 @@ impl Sim {
         s.world.plant_forests(&cs);
         s.world.build_nav();
         s.open_mines();
+        s.open_market();
         for v in 0..s.villages.len() {
             s.populate(v);
         }
         s.release_wild();
-        s.claim_starts();
+        s.claim_starts(crew);
+        s.seasoned_lords();
         s
     }
 
@@ -385,7 +393,10 @@ impl Sim {
         }
     }
 
-    fn claim_starts(&mut self) {
+    fn claim_starts(&mut self, mut crew: Option<voyage::Crew>) {
+        if let Some(c) = &mut crew {
+            self.saga = std::mem::take(&mut c.saga);
+        }
         // The player starts at the best connected village, rivals as far off as possible.
         let n = self.villages.len();
         let Some(home) = (0..n).max_by_key(|&v| self.villages[v].near.len() * 100 + self.villages[v].folk.len()) else { return };
@@ -406,7 +417,9 @@ impl Sim {
             self.villages[v].realm = realm;
             self.villages[v].hearts = [10.0; REALMS];
             self.villages[v].hearts[realm as usize] = 80.0;
-            if let Some(h) = self.raise_captain(v, realm) {
+            if let Some(c) = crew.take_if(|c| realm == PLAYER && !c.families.is_empty()) {
+                self.step_ashore(c, v);
+            } else if let Some(h) = self.raise_captain(v, realm) {
                 self.muster(h, v, 10);
             }
         }

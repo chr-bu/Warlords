@@ -468,7 +468,10 @@ impl Sim {
                 self.go(id, Kind::TradeHome, to, 3.0, r);
                 return;
             }
-            Kind::TradeHome => self.pm(id).carry = Item::None,
+            Kind::TradeHome => {
+                self.unload(id);
+                self.pm(id).carry = Item::None;
+            }
             Kind::Herbs => {
                 let folk = &self.villages[v].folk;
                 if let Some(&o) = folk.iter().find(|&&o| self.p(o).health < 90.0) {
@@ -492,52 +495,6 @@ impl Sim {
             _ => {}
         }
         self.decide(id);
-    }
-
-    fn trade(&mut self, id: Pid, a: usize, b: usize) {
-        if a == b || b >= self.villages.len() {
-            return;
-        }
-        let need = |v: &Village| (v.food / (v.folk.len() as f32 * 5.0 + 1.0), v.wares / 30.0, v.wood / 60.0);
-        let (x, y) = (need(&self.villages[a]), need(&self.villages[b]));
-        let what;
-        if x.0 > y.0 {
-            let n = (self.villages[a].food * 0.08).min(28.0);
-            self.villages[a].food -= n;
-            self.villages[b].food += n;
-            let w = self.villages[b].wares.min(n * 0.2);
-            self.villages[b].wares -= w;
-            self.villages[a].wares += w;
-            what = "grain";
-        } else {
-            let w = self.villages[a].wares.min(6.0);
-            self.villages[a].wares -= w;
-            self.villages[b].wares += w;
-            let n = (self.villages[b].food * 0.06).min(w * 4.0);
-            self.villages[b].food -= n;
-            self.villages[a].food += n;
-            what = "tools and wool";
-        }
-        let what = if self.trade_iron(a, b) > 1.5 { "iron" } else { what };
-        // Trade slowly spreads goodwill for the trader's lord.
-        let realm = self.villages[a].realm as usize;
-        if realm > 0 {
-            let h = &mut self.villages[b].hearts[realm];
-            *h = (*h + 1.2).min(45.0);
-        }
-        let name = self.villages[b].name.clone();
-        let day = self.day;
-        let p = self.pm(id);
-        p.skill = (p.skill + 0.01).min(1.0);
-        if !p.log.iter().any(|l| l.1.contains(&name)) {
-            p.remember(day, format!("Saw {name} for the first time, selling {what}."));
-        }
-        // Folk met abroad can become friends too.
-        let folk = &self.villages[b].folk;
-        if !folk.is_empty() {
-            let o = folk[self.rng.below(folk.len())];
-            self.bond(id, o, 5.0);
-        }
     }
 
     // ----------------------------------------------------------------- choice
@@ -811,16 +768,17 @@ impl Sim {
                 self.go(id, kind, to, 12.0, if kind == Kind::Build { b } else { 0 })
             }
             Job::Trader if self.hour() < 11.0 => {
-                let near = self.villages[v].near.clone();
-                if near.is_empty() {
-                    return self.leisure(id, v, 12.0);
-                }
-                let to = near[self.rng.below(near.len())] as usize;
+                let Some(to) = self.set_out(id, v) else {
+                    // Nothing to be gained today.
+                    let to = door(self, BKind::Stall);
+                    return self.go(id, Kind::Talk, to, 16.0, 0);
+                };
                 let p = self.villages[to].c;
                 self.pm(id).carry = Item::Cart;
                 let p = self.around(p, 5.0, 9.0);
                 self.go(id, Kind::Trade, p, 14.0, to as u32);
                 if self.p(id).task.kind != Kind::Trade {
+                    self.unload(id);
                     self.pm(id).carry = Item::None;
                 }
             }
@@ -1017,9 +975,9 @@ impl Sim {
             (Kind::Build, _) => "Raising a new house.".into(),
             (Kind::Mend, _) if p.job == Job::Child => format!("Helping {} at work.", nm(r.saturating_sub(1))),
             (Kind::Mend, _) => "Mending tools and thatch.".into(),
-            (Kind::Trade, true) => format!("On the road to {} with a cart.", self.villages[r as usize].name),
+            (Kind::Trade, true) => format!("On the road to {} with {}.", self.villages[r as usize].name, self.cart_of(id)),
             (Kind::Trade, _) => format!("Haggling in {}.", self.villages[r as usize].name),
-            (Kind::TradeHome, _) => "On the road home with a cart.".into(),
+            (Kind::TradeHome, _) => format!("On the road home with {}.", self.cart_of(id)),
             (Kind::Keep, _) => "Tending the hall and the graves.".into(),
             (Kind::Herbs, _) => "Gathering herbs.".into(),
             (Kind::Talk, false) if r > 0 => format!("Talking with {}.", nm(r - 1)),

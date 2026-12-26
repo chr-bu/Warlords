@@ -132,6 +132,7 @@ impl Sim {
         if self.p(id).job == Job::Shepherd {
             self.set_job(id, Job::Elder);
         }
+        self.enrol(id, how);
         let home = self.p(id).home as usize;
         self.buildings[home].folk.retain(|&x| x != id);
         self.villages[v].folk.retain(|&x| x != id);
@@ -211,6 +212,7 @@ impl Sim {
                 self.tell(What::Feast, c, None, PLAYER, format!("{vn} will light the fire for {n} this evening."));
             }
         }
+        self.market_day(v);
         self.loyalty_day(v);
         self.lord_plans(v);
         let winter = self.season() == Season::Winter;

@@ -5,9 +5,11 @@ pub mod hosts;
 pub mod life;
 pub mod lords;
 pub mod loyal;
+pub mod market;
 pub mod names;
 pub mod people;
 pub mod setup;
+pub mod voyage;
 pub mod wild;
 
 use crate::util::*;
@@ -261,6 +263,8 @@ pub enum Rivals { None, Neighbourly, Contested }
 pub use captain::Knack;
 pub use craft::{Craft, Make, Missile, Part};
 pub use hosts::{Deed, Host, Order, Posture};
+pub use market::{Good, Market};
+pub use voyage::{End, Saga};
 pub use wild::{Act, Animal, Sp, Wild};
 
 #[derive(Serialize, Deserialize)]
@@ -287,8 +291,12 @@ pub struct Sim {
     pub dawn: u32,
     pub wild: Wild,   // the first saves ended before this
     pub craft: Craft, // later ones before this
-    /// What captains have learned, by person and then by `Knack`. Saves from before 0.1.2 have none: anything new goes after it.
+    /// What captains have learned, by person and then by `Knack`. Saves from before 0.1.2 have none.
     pub skills: std::collections::BTreeMap<Pid, Vec<f32>>,
+    /// What the player brings along. Saves from before 0.1.4 have none.
+    pub saga: Saga,
+    /// Trade came right after it: anything new goes after this.
+    pub market: Market,
     #[serde(skip)]
     pub lords: Vec<lords::Lord>,
     #[serde(skip)]

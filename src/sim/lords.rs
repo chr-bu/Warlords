@@ -64,7 +64,7 @@ const SIGHT: f32 = 46.0;
 
 impl Sim {
     pub(super) fn tick_lords(&mut self) {
-        if self.rivals != Rivals::Contested {
+        if self.temper() != Rivals::Contested {
             return;
         }
         self.lords.resize(REALMS, Lord::default());

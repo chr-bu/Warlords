@@ -293,17 +293,6 @@ impl Sim {
         1.0 + 0.35 * (self.town(v).has(Make::Ploughs) as f32 / self.villages[v].fields.len().max(1) as f32).min(1.0)
     }
 
-    /// Iron goes where there is less of it. Returns how much changed hands.
-    pub(super) fn trade_iron(&mut self, a: usize, b: usize) -> f32 {
-        let n = ((self.town(a).iron - self.town(b).iron) * 0.3).clamp(-9.0, 9.0);
-        if n.abs() < 1.0 {
-            return 0.0;
-        }
-        self.craft.towns[a].iron -= n;
-        self.craft.towns[b].iron += n;
-        n.abs()
-    }
-
     // ----------------------------------------------------------------- arms
     /// A host resting at home takes what is on the rack: the captain first, then the others.
     pub(super) fn arm(&mut self, host: u32, v: usize) {
@@ -403,7 +392,11 @@ impl Sim {
             }
             return;
         }
+        let ours = self.leads_for_player(t);
         self.leave_host(t);
+        if ours {
+            self.saga.waiting.push(t); // until they are well enough to be called again
+        }
         let day = self.day;
         self.pm(t).remember(day, "Was wounded in a skirmish, and lived.");
         self.send_home(t, Kind::Limp, 1.0);
@@ -762,7 +755,7 @@ impl Sim {
         if realm <= PLAYER {
             return;
         }
-        let war = self.rivals == Rivals::Contested;
+        let war = self.temper() == Rivals::Contested;
         let t = self.town(v);
         let order = if war && t.weapons() < 10 {
             Some(if t.iron >= 6.0 { Make::Swords } else { Make::Bows })

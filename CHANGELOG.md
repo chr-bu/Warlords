@@ -7,6 +7,18 @@ What has changed in each release of Warlords, newest first. The downloads are on
 
 ### New
 - The start screen shows the version.
+- Sail on: when most of a land looks to you, you can sail to a new island of another shape, or stay in peace and sail later from the menu.
+- Your captains come along with their skills, their life stories, their partners and their young children. One leads the landing; the others wait in the retinue until you call on them from a loyal village.
+- Captains of 55 or more stay behind and settle down.
+- Villages trade. Each is known for something that its surroundings are good for: salt, honey, cloth, cheese, ale, pottery, furs or smoked fish. Prices follow what is scarce, and traders carry real loads to where they pay best.
+- Villages loyal to the same lord prefer to trade with each other, but not only with each other. Free villages go wherever the price is best.
+- A village's panel tells what it is known for, what it has from elsewhere, and whom it trades with. A Trade panel (T) shows where things are cheap and dear, and which villages deal the most.
+- A Retinue panel (R) shows who is in command, who is waiting, the lands you have left, and a roll of honour for captains who are gone.
+- On later islands the other lords begin with more villages and more experienced captains.
+
+### Changed
+- If you stay after a victory, the other lords really do make peace. They no longer attack you unless you attack them.
+- Saves from earlier versions still open, but saves from this version do not open in earlier ones.
 
 ### Fixed
 - Dogs no longer get stuck at rivers. They find their way to the bridge, and do not chase foxes and wolves on the far bank.
