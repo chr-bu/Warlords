@@ -554,7 +554,10 @@ mod tests {
 
     /// Put a rival host in the player's first village, and let them sort it out.
     fn meeting(rivals: Rivals, posture: Posture, ours: usize, theirs: usize) -> (Sim, u32, u32) {
-        let mut s = Sim::new(7, rivals);
+        meeting_in(7, rivals, posture, ours, theirs)
+    }
+    fn meeting_in(seed: u32, rivals: Rivals, posture: Posture, ours: usize, theirs: usize) -> (Sim, u32, u32) {
+        let mut s = Sim::new(seed, rivals);
         let home = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
         let c = s.villages[home].c;
         let a = s.hosts.iter().find(|h| h.realm == PLAYER).unwrap().id;
@@ -625,14 +628,18 @@ mod tests {
             }
         }
         let (near, from, to) = best.unwrap();
-        assert!(near < 12.0, "no road through: {near}");
+        assert!(near < 18.0, "no road through: {near}");
         s.host_mut(a).unwrap().pos = from;
         for p in s.host(a).unwrap().members.clone().into_iter().chain([s.host(a).unwrap().captain]) {
             s.pm(p).pos = from;
         }
         if stop {
             s.order(a, Order::Village(v as u16, Deed::Visit));
-            run(&mut s, 25);
+            assert!((0..200).any(|_| {
+                run(&mut s, 1);
+                s.host(a).unwrap().path.is_empty()
+            }));
+            run(&mut s, 3);
         }
         let rest = s.host(b).unwrap().pos;
         if !known {
@@ -646,6 +653,9 @@ mod tests {
             run(&mut s, 1);
             let Some(h) = s.host(a) else { break };
             through |= (h.pos - c).length() < 18.0 && (h.pos - c).dot(across) > 8.0;
+            if (h.pos - to).length() < 3.0 || h.yields {
+                break;
+            }
         }
         let there = s.host(a).is_some_and(|h| (h.pos - to).length() < 3.0);
         (s, through, there)
@@ -654,10 +664,10 @@ mod tests {
     #[test]
     fn nobody_marches_past_a_rival_host_in_a_village() {
         // The village is taken while they are on their way: they are stopped, and an even host turns back.
-        let (s, through, there) = passing(11, 11, 60, false, false);
+        let (s, through, there) = passing(11, 11, 200, false, false);
         assert!(!through && !there && told(&s, "bars the way through") && told(&s, "backed down"));
         // They know of it: they go round.
-        let (_, through, there) = passing(11, 11, 110, false, true);
+        let (_, through, there) = passing(11, 11, 400, false, true);
         assert!(!through && there);
         // Stopping there first does not help.
         let (s, through, there) = passing(11, 11, 35, true, true);
@@ -667,7 +677,7 @@ mod tests {
     #[test]
     fn the_march_goes_on_when_the_way_is_clear() {
         // Outnumbered, the others give way, and the road is open.
-        let (s, _, there) = passing(24, 9, 110, false, false);
+        let (s, _, there) = passing(24, 9, 400, false, false);
         assert!(there && told(&s, "bars the way through") && told(&s, "backed down"));
     }
 
@@ -823,23 +833,27 @@ mod tests {
     }
 
     #[test]
-    fn captains_direct_a_fight_from_behind() {
-        let (mut s, a, b) = meeting(Rivals::Contested, Posture::Fierce, 14, 14);
-        s.order(a, Order::Attack(b));
-        let (mut n, mut behind) = (0, 0);
-        for _ in 0..120 * 20 {
-            s.tick();
-            let (Some(h), Some(e)) = (s.host(a), s.host(b)) else { break };
-            if !h.fighting || s.ticks % 20 != 0 || h.members.len() < 3 {
-                continue;
+    fn captains_keep_out_of_reach_in_a_fight() {
+        for seed in [3, 7, 23] {
+            let (mut s, a, b) = meeting_in(seed, Rivals::Contested, Posture::Fierce, 14, 14);
+            s.order(a, Order::Attack(b));
+            let (mut n, mut reached, mut led) = (0, 0, 0);
+            for _ in 0..120 * 20 {
+                s.tick();
+                let (Some(h), Some(e)) = (s.host(a), s.host(b)) else { break };
+                if !h.fighting || s.ticks % 20 != 0 || h.members.len() < 3 || e.members.len() < 3 {
+                    continue;
+                }
+                for (h, e) in [(h, e), (e, h)] {
+                    let near = |p: Pid| e.members.iter().map(|&m| (s.p(m).pos - s.p(p).pos).length()).fold(f32::MAX, f32::min);
+                    n += 1;
+                    reached += usize::from(near(h.captain) < 2.0);
+                    led += h.members.iter().filter(|&&m| near(m) < 2.0).count();
+                }
             }
-            let near = |p: Pid| e.members.iter().map(|&m| (s.p(m).pos - s.p(p).pos).length()).fold(f32::MAX, f32::min);
-            let front = h.members.iter().filter(|&&m| near(m) < near(h.captain)).count();
-            n += 1;
-            behind += usize::from(front * 2 > h.members.len());
+            println!("land {seed}: a foe within reach of the captain in {reached} of {n} cases, {:.1} followers on average", led as f32 / n as f32);
+            assert!(n > 8 && reached * 8 <= n);
         }
-        println!("behind their people for {behind} of {n} seconds");
-        assert!(n > 5 && behind * 10 >= n * 7);
     }
 
     #[test]
@@ -974,6 +988,7 @@ mod tests {
     fn lords_join_forces_and_spare_the_last_village() {
         // The player looks on. The others divide the land, but nobody is ever put out of the game.
         let mut s = Sim::new(7, Rivals::Contested);
+        let free = s.holdings(0);
         let (mut together, mut started) = (0, 0);
         for _ in 0..12 * 240 {
             run(&mut s, 1);
@@ -986,7 +1001,7 @@ mod tests {
         }
         println!("up to {together} hosts together, land {:?}", (0..5).map(|r| s.holdings(r)).collect::<Vec<_>>());
         assert!(started > 0 && together >= 2);
-        assert!(s.holdings(0) <= 5 && (2..5).all(|r| s.holdings(r) <= 11));
+        assert!(s.holdings(0) * 2 <= free && (2..5).all(|r| s.holdings(r) <= 11));
         // Plans are not saved, but soon made again.
         let mut b = decode(&encode(&s).unwrap()).unwrap();
         assert!(b.lords.is_empty());

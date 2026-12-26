@@ -966,6 +966,12 @@ impl Sim {
             let d = tp - p.pos;
             let l = d.length();
             let brave = if p.is(Trait::Brave) { 1.25 } else { 1.0 };
+            // The captain makes for the place behind the line, but in a wide arc round any enemy.
+            let retreat = Some(post - p.pos).filter(|d| m == cap && safe && (d.length() > 0.8 || l < 7.0)).map(|to| {
+                let dir = to.normalize_or_zero() - d.normalize_or_zero() * ((8.0 - l) * 0.4).max(0.0);
+                let step = |dir: Vec2| p.pos + dir.normalize_or_zero() * 3.2 * DT;
+                [dir, -d, dir.perp(), -dir.perp()].into_iter().map(step).find(|&n| self.world.walkable(n)).unwrap_or(p.pos)
+            });
             let swing = (self.ticks + m as u64 * 7) % 24 == 0;
             let arms = self.gear(m).map(|g| g.spec());
             let bow = arms.as_ref().and_then(|a| a.shot).filter(|s| l > 3.0 && l < s.spec().range);
@@ -974,10 +980,7 @@ impl Sim {
             q.task.kind = Kind::Fight;
             q.yaw = turn(q.yaw, d.x.atan2(d.y), DT * 9.0);
             if m == cap && safe {
-                let d = post - q.pos;
-                if d.length() > 0.8 {
-                    q.pos += d.normalize() * 3.0 * DT;
-                }
+                q.pos = retreat.unwrap_or(q.pos);
             } else if bow.is_none() && l > 1.25 {
                 q.pos += d / l * 2.6 * DT;
             }

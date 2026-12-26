@@ -36,7 +36,7 @@ pub fn rank_name(v: f32) -> &'static str {
 }
 
 /// With this many followers left, the captain directs the fight from behind them.
-pub(super) const SHIELD: usize = 3;
+pub(super) const SHIELD: usize = 2;
 
 impl Sim {
     /// From 0 to 1.
