@@ -8,6 +8,8 @@ What has changed in each release of Warlords, newest first. The downloads are on
 ### New
 - When a renowned captain falls in battle, their home village raises a monument to them near the green. Click it to see whom it honours.
 - Village names on the map can be clicked, just like the fire on the green. A right-click on a name sends your captain there.
+- Islands come in six kinds: broad, long and narrow, a crescent round a bay, two lands joined by a neck, a ring round a lagoon, and highlands. They have from about 12 to 22 villages. The menu tells what the chosen land number gives.
+- A double-click on a captain's box at the bottom takes you to the captain.
 - A village's panel tells whether its people are loyal to you, still getting used to you, or sullen.
 
 ### Changed
@@ -17,6 +19,7 @@ What has changed in each release of Warlords, newest first. The downloads are on
 - A gift of food wins fewer hearts than before.
 - Winter is quiet: the other lords start no campaigns, and hosts walk slower and eat more.
 - The same rules hold for the other lords.
+- A land number gives another island than in earlier versions. Saved lands stay as they are.
 
 ## 0.1.2 (2026-12-26)
 

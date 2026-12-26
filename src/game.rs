@@ -1090,6 +1090,24 @@ mod tests {
     }
 
     #[test]
+    fn every_kind_of_island_can_be_lived_in() {
+        use crate::isle::Shape;
+        for shape in Shape::ALL {
+            // Two lands of every kind: enough villages, and a way between all of them.
+            for seed in (100..).filter(|&k| Shape::of(k) == shape).take(2) {
+                let s = Sim::new(seed, Rivals::Contested);
+                let n = s.villages.len();
+                println!("{shape:?} {seed}: {n} villages");
+                assert!(n >= 10 && n <= shape.villages().1, "{shape:?} {seed} has {n}");
+                assert!(s.villages.iter().all(|v| s.world.connected(s.villages[0].c, v.c) && !v.near.is_empty()), "{shape:?} {seed}");
+                assert!((1..5).all(|r| s.holdings(r) == 1));
+                // Nothing but sea at the rim.
+                assert!((0..1024).step_by(8).all(|k| [vec2(k as f32, 3.0), vec2(k as f32, 1020.0), vec2(3.0, k as f32), vec2(1020.0, k as f32)].into_iter().all(|p| s.world.h(p) < 0.0)));
+            }
+        }
+    }
+
+    #[test]
     fn village_names_can_be_clicked() {
         let mut g = Game::new(Sim::new(7, Rivals::None));
         g.names = vec![(vec2(100.0, 50.0), vec2(220.0, 80.0), 4)];

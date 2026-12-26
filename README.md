@@ -69,10 +69,11 @@ Send a captain to one of your own villages and choose *Put the smithy to work*. 
 
 `--stand-in` plays your side as a sensible person might, to see how hard the other lords are to beat.
 
-Add `--bench` to time each picture. `--shots` renders without a window: day, village (-1 is yours), distance, yaw, tilt, interface, file.
+`--atlas lands.png --seed 1` draws 24 lands on one sheet. Add `--bench` to time each picture. `--shots` renders without a window: day, village (-1 is yours), distance, yaw, tilt, interface, file.
 
 ## Where things are
 
+- `src/isle.rs`: the kinds of island
 - `src/world.rs`: terrain, erosion, rivers, trees, walking and pathfinding
 - `src/sim/people.rs`: what each person does from moment to moment
 - `src/sim/life.rs`: friendship, marriage, birth, death, moving house

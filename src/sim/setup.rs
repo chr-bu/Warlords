@@ -1,5 +1,6 @@
 //! Founding of villages and their first families.
 use super::*;
+use crate::isle::Shape;
 
 impl Sim {
     pub fn new(seed: u32, rivals: Rivals) -> Sim {
@@ -51,11 +52,15 @@ impl Sim {
     }
 
     fn found_villages(&mut self) {
+        let shape = Shape::of(self.world.seed);
+        let (few, many) = shape.villages();
+        let want = few + self.rng.below(many - few + 1);
+        let (main, _) = crate::world::mainland(&self.world.height);
         let mut spots = vec![];
         for _ in 0..9000 {
             let c = vec2(self.rng.range(70.0, SIZE - 70.0), self.rng.range(70.0, SIZE - 70.0));
             let h = self.world.h(c);
-            if !(1.6..19.0).contains(&h) || self.world.is_water(c) {
+            if !(1.6..19.0).contains(&h) || self.world.is_water(c) || !crate::world::on_mainland(&main, c) {
                 continue;
             }
             let (mut bad, mut water) = (0.0, 0.0);
@@ -81,7 +86,7 @@ impl Sim {
         }
         spots.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (_, c) in spots {
-            if self.villages.len() >= 18 {
+            if self.villages.len() >= want {
                 break;
             }
             if self.villages.iter().any(|v| (v.c - c).length() < 128.0) {
@@ -115,6 +120,16 @@ impl Sim {
 
     fn roads(&mut self) {
         self.world.build_nav();
+        // Nobody settles where no road could ever lead.
+        for hub in 0..self.villages.len() {
+            let from = self.villages[hub].c;
+            let on: Vec<bool> = (0..self.villages.len()).map(|v| v == hub || self.world.path(&mut self.search, from, self.villages[v].c, true).is_some()).collect();
+            if on.iter().filter(|o| **o).count() * 2 > on.len() {
+                let mut on = on.into_iter();
+                self.villages.retain(|_| on.next().unwrap());
+                break;
+            }
+        }
         let n = self.villages.len();
         let mut done = vec![];
         for a in 0..n {
@@ -127,14 +142,43 @@ impl Sim {
                 }
                 done.push((a.min(b), a.max(b)));
                 let to = self.villages[b].c;
-                if let Some(mut path) = self.world.path(&mut self.search, c, to, true) {
-                    path.insert(0, c);
-                    self.world.lay_road(&path);
-                    self.world.build_nav();
-                    self.villages[a].near.push(b as u16);
-                    self.villages[b].near.push(a as u16);
-                }
+                self.road(a, b, to);
             }
+        }
+        // Whoever is still cut off gets a road, and with it a bridge, from the nearest who is not.
+        for _ in 0..n {
+            let on: Vec<bool> = (0..n).map(|v| self.world.connected(self.villages[0].c, self.villages[v].c)).collect();
+            let far = |&(a, b): &(usize, usize)| (self.villages[a].c - self.villages[b].c).length();
+            let mut gaps: Vec<(usize, usize)> = (0..n).filter(|&a| on[a]).flat_map(|a| (0..n).map(move |b| (a, b))).filter(|p| !on[p.1] && !self.villages[p.0].near.contains(&(p.1 as u16))).collect();
+            gaps.sort_by(|a, b| far(a).total_cmp(&far(b)));
+            let Some(&(a, b)) = gaps.first() else { break };
+            let to = self.villages[b].c;
+            self.road(a, b, to);
+        }
+        // Behind cliffs that no bridge gets past there is no village after all.
+        let on: Vec<bool> = {
+            let reach = |hub: usize| -> Vec<bool> { (0..n).map(|v| self.world.connected(self.villages[hub].c, self.villages[v].c)).collect() };
+            (0..n).map(reach).max_by_key(|o| o.iter().filter(|o| **o).count()).unwrap_or_default()
+        };
+        if on.contains(&false) {
+            let new: Vec<u16> = (0..n).map(|v| on[..v].iter().filter(|o| **o).count() as u16).collect();
+            for v in &mut self.villages {
+                v.near.retain(|&o| on[o as usize]);
+                v.near.iter_mut().for_each(|o| *o = new[*o as usize]);
+            }
+            let mut on = on.into_iter();
+            self.villages.retain(|_| on.next().unwrap());
+        }
+    }
+
+    fn road(&mut self, a: usize, b: usize, to: Vec2) {
+        let c = self.villages[a].c;
+        if let Some(mut path) = self.world.path(&mut self.search, c, to, true) {
+            path.insert(0, c);
+            self.world.lay_road(&path);
+            self.world.build_nav();
+            self.villages[a].near.push(b as u16);
+            self.villages[b].near.push(a as u16);
         }
     }
 

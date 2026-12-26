@@ -775,8 +775,17 @@ fn captains(ctx: &egui::Context, g: &mut Game) {
                             });
                         });
                     });
-                    if pick.response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    let box_ = pick.response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Double-click to go there");
+                    // Two quick clicks on different captains only choose them.
+                    let last = egui::Id::new("last captain clicked");
+                    let again = ui.data(|d| d.get_temp::<u32>(last)) == Some(h.id);
+                    if box_.clicked() {
                         g.active = Some(h.id);
+                        ui.data_mut(|d| d.insert_temp(last, h.id));
+                    }
+                    if again && (box_.double_clicked() || box_.triple_clicked()) {
+                        g.sel = Sel::Host(h.id);
+                        g.look_at(h.pos, 80.0);
                     }
                 }
             });
@@ -1103,6 +1112,7 @@ fn title(ctx: &egui::Context, g: &mut Game) {
                     ui.label(RichText::new("Land number").color(DIM));
                     ui.add(egui::DragValue::new(&mut g.new_seed));
                 });
+                ui.label(RichText::new(crate::isle::Shape::of(g.new_seed).title()).small().color(DIM));
                 ui.add_space(6.0);
                 if ui.add_sized([300.0, 34.0], egui::Button::new("Quit")).clicked() {
                     g.quit = true;
@@ -1285,6 +1295,8 @@ mod tests {
         for (x, who) in [(r.right() - 20.0, two), (r.left() + 20.0, one), (r.right() - 200.0, two), (r.left() + 5.0, one)] {
             for y in [r.top() + 5.0, r.center().y] {
                 g.active = None;
+                // Slowly, so that these are not double-clicks.
+                (0..40).for_each(|_| drop(pass(&ctx, &mut g, vec![])));
                 press(&ctx, &mut g, pos2(x, y), true);
                 press(&ctx, &mut g, pos2(x, y), false);
                 assert_eq!(g.active, Some(who), "at {x} {y} in {r:?}");
@@ -1292,6 +1304,16 @@ mod tests {
         }
         // It neither moves the view nor opens anything, and the buttons inside still work.
         assert!(g.goal.at == at && g.sel == sel);
+        // One after the other in haste only chooses. Twice the same goes there.
+        g.sim.host_mut(two).unwrap().pos = at + glam::vec2(150.0, 0.0);
+        (0..40).for_each(|_| drop(pass(&ctx, &mut g, vec![])));
+        for (x, went) in [(r.left() + 5.0, false), (r.right() - 20.0, false), (r.right() - 20.0, true)] {
+            for down in [true, false] {
+                press(&ctx, &mut g, pos2(x, r.top() + 5.0), down);
+            }
+            assert_eq!(g.goal.at != at, went);
+        }
+        assert!(g.goal.at == at + glam::vec2(150.0, 0.0) && g.sel == Sel::Host(two) && g.active == Some(two));
         click(&ctx, &mut g, "Firm");
         assert_eq!(g.sim.hosts.iter().filter(|h| h.realm == PLAYER && h.posture == Posture::Firm).count(), 1);
     }

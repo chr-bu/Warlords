@@ -1,4 +1,5 @@
 //! The land itself: island generation, erosion, rivers, trees, walking grid.
+use crate::isle::*;
 use crate::util::*;
 use glam::{Vec2, vec2};
 use rayon::prelude::*;
@@ -98,11 +99,20 @@ fn idx(x: usize, z: usize) -> usize {
 impl World {
     pub fn generate(seed: u32) -> World {
         let mut height = vec![0f32; N * N];
-        height.par_chunks_mut(N).enumerate().for_each(|(z, row)| {
-            for (x, h) in row.iter_mut().enumerate() {
-                *h = base_height(x as f32, z as f32, seed);
+        let isle = Isle::new(seed);
+        // Another coast is drawn if the land came out in pieces.
+        for go in 0..12u32 {
+            let coast = seed ^ (go * 0x5_1f3b);
+            height.par_chunks_mut(N).enumerate().for_each(|(z, row)| {
+                for (x, h) in row.iter_mut().enumerate() {
+                    *h = base_height(x as f32, z as f32, coast, &isle);
+                }
+            });
+            let (main, all) = mainland(&height);
+            if main.iter().filter(|m| **m).count() * 100 >= all * 93 {
+                break;
             }
-        });
+        }
         erode(&mut height, seed);
         let mut moist = vec![0f32; N * N];
         moist.par_chunks_mut(N).enumerate().for_each(|(z, row)| {
@@ -772,22 +782,57 @@ impl World {
     }
 }
 
-fn base_height(x: f32, z: f32, seed: u32) -> f32 {
+/// The largest piece of land on a coarse grid, rivers and all, and how many cells of land there are.
+const COARSE: usize = 256;
+pub fn mainland(h: &[f32]) -> (Vec<bool>, usize) {
+    const G: usize = COARSE;
+    let land = |i: usize| h[idx((i % G) * (N / G) + 2, (i / G) * (N / G) + 2)] > 0.0;
+    let mut mark = vec![0u32; G * G];
+    let (mut best, mut all, mut id) = ((0, 0), 0, 0);
+    for s in 0..G * G {
+        if mark[s] != 0 || !land(s) {
+            continue;
+        }
+        id += 1;
+        mark[s] = id;
+        let (mut todo, mut n) = (vec![s], 0);
+        while let Some(i) = todo.pop() {
+            n += 1;
+            let (x, z) = (i % G, i / G);
+            let next = [(x > 0).then(|| i - 1), (x + 1 < G).then_some(i + 1), (z > 0).then(|| i - G), (z + 1 < G).then_some(i + G)];
+            for j in next.into_iter().flatten() {
+                if mark[j] == 0 && land(j) {
+                    mark[j] = id;
+                    todo.push(j);
+                }
+            }
+        }
+        all += n;
+        best = best.max((n, id));
+    }
+    (mark.into_iter().map(|m| m == best.1 && m != 0).collect(), all)
+}
+pub fn on_mainland(main: &[bool], p: Vec2) -> bool {
+    let c = |v: f32| ((v / SIZE * COARSE as f32).max(0.0) as usize).min(COARSE - 1);
+    main[c(p.y) * COARSE + c(p.x)]
+}
+
+fn base_height(x: f32, z: f32, seed: u32, isle: &Isle) -> f32 {
     let (nx, nz) = (x / SIZE * 2.0 - 1.0, z / SIZE * 2.0 - 1.0);
     let wx = nx + 0.16 * fbm(nx * 2.1 + 3.0, nz * 2.1, 4, seed ^ 11);
     let wz = nz + 0.16 * fbm(nx * 2.1, nz * 2.1 + 7.0, 4, seed ^ 12);
-    let d = (wx.abs().powf(2.6) + wz.abs().powf(2.6)).powf(1.0 / 2.6);
-    let c = 0.86 - d + 0.42 * fbm(nx * 2.6, nz * 2.6, 5, seed ^ 13);
+    let c = (isle.inland(vec2(wx, wz)) + 0.42 * fbm(nx * 2.6, nz * 2.6, 5, seed ^ 13)).max(isle.neck(vec2(wx, wz)));
     // Always sea at the rim.
-    let c = c - 1.5 * sstep(0.86, 1.0, nx.abs().max(nz.abs()));
+    let c = c.min(isle.channel(vec2(wx, wz))) - 1.5 * sstep(0.74, 1.0, nx.abs().max(nz.abs()) + 0.22 * fbm(nx * 4.0, nz * 4.0 + 3.0, 4, seed ^ 14));
+    let high = isle.shape == Shape::Highlands;
     if c < 0.0 {
         return (c * 55.0).max(-16.0);
     }
     let land = sstep(0.0, 0.42, c);
     let hills = (fbm(nx * 6.0, nz * 6.0, 5, seed ^ 21) * 0.5 + 0.5).max(0.0);
     let ridge = 1.0 - fbm(wx * 3.4, wz * 3.4, 5, seed ^ 31).abs() * 2.0;
-    let where_m = sstep(0.05, 0.45, fbm(nx * 1.7 + 5.0, nz * 1.7, 3, seed ^ 41) + 0.12);
-    c.min(0.05) * 20.0 + land * (1.5 + hills * hills * 15.0) + sstep(0.35, 1.0, land) * where_m * ridge.max(0.0).powf(1.7) * 52.0
+    let where_m = sstep(0.05, 0.45, fbm(nx * 1.7 + 5.0, nz * 1.7, 3, seed ^ 41) + if high { 0.42 } else { 0.12 });
+    c.min(0.05) * 20.0 + land * (1.5 + hills * hills * 15.0) + sstep(0.35, 1.0, land) * where_m * ridge.max(0.0).powf(1.7) * if high { 64.0 } else { 52.0 }
 }
 
 /// Rain droplets rolling downhill, carving and depositing.

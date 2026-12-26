@@ -3,6 +3,7 @@ mod app;
 mod audio;
 mod game;
 mod gfx;
+mod isle;
 mod sim;
 mod ui;
 mod util;
@@ -26,6 +27,9 @@ fn main() {
     let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_secs() as u32 % 100_000);
     if flag("--simulate") {
         return simulate(num("--seed", 7.0) as u32, num("--years", 1.0));
+    }
+    if flag("--atlas") {
+        return atlas(&arg("--atlas").unwrap(), arg("--seed").and_then(|s| s.parse().ok()).unwrap_or(1));
     }
     if flag("--shots") {
         return shots(num("--seed", 7.0) as u32);
@@ -303,6 +307,39 @@ fn simulate(seed: u32, years: f32) {
 
 /// Plays the player's side in simulations, about as well as a sensible person would: gather a good
 /// host at home, arm it, and take the nearest village it can, by pressure when strong enough.
+/// Two dozen lands on one sheet, to see what the seeds give.
+fn atlas(file: &str, first: u32) {
+    use rayon::prelude::*;
+    const T: usize = 256;
+    let lands: Vec<(Vec<u8>, String)> = (0..24u32).into_par_iter().map(|k| {
+        let s = sim::Sim::new(first + k, sim::Rivals::Contested);
+        let w = &s.world;
+        let mut px = vec![0u8; T * T * 3];
+        for i in 0..T * T {
+            let p = glam::vec2((i % T) as f32 + 0.5, (i / T) as f32 + 0.5) * (world::SIZE / T as f32);
+            let h = w.h(p);
+            let c = if s.villages.iter().any(|v| (v.c - p).length() < 11.0) { [230, 60, 50] }
+                else if h < 0.0 { [40, 86, 116] }
+                else if w.river_at(p) > -900.0 { [90, 150, 190] }
+                else if w.wear_at(p) > 0.3 { [214, 190, 130] }
+                else { let k = (h / 40.0).clamp(0.0, 1.0); [(92.0 + 120.0 * k) as u8, (130.0 + 70.0 * k) as u8, (66.0 + 130.0 * k) as u8] };
+            px[i * 3..i * 3 + 3].copy_from_slice(&c);
+        }
+        let cut = s.villages.iter().filter(|v| !w.connected(s.villages[0].c, v.c)).count();
+        (px, format!("land {}: {:?}, {} villages ({cut} cut off), {} people, {} bridges", first + k, isle::Shape::of(first + k), s.villages.len(), s.live.len(), w.bridges.len()))
+    }).collect();
+    let (across, down) = (6, 4);
+    let mut all = vec![0u8; across * down * T * T * 3];
+    for (k, (px, text)) in lands.iter().enumerate() {
+        println!("{text}");
+        for y in 0..T {
+            let to = (((k / across) * T + y) * across * T + (k % across) * T) * 3;
+            all[to..to + T * 3].copy_from_slice(&px[y * T * 3..(y + 1) * T * 3]);
+        }
+    }
+    image::save_buffer(file, &all, (across * T) as u32, (down * T) as u32, image::ColorType::Rgb8).expect("write png");
+}
+
 fn stand_in(s: &mut sim::Sim) {
     use sim::*;
     let ours: Vec<usize> = (0..s.villages.len()).filter(|&v| s.villages[v].realm == PLAYER).collect();
