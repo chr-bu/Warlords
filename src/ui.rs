@@ -1089,6 +1089,7 @@ fn title(ctx: &egui::Context, g: &mut Game) {
             ui.set_width(420.0);
             ui.vertical_centered(|ui| {
                 ui.label(RichText::new("Warlords").size(76.0).color(GOLD));
+                ui.label(RichText::new(concat!("Version ", env!("CARGO_PKG_VERSION"))).small().color(DIM));
                 ui.add_space(12.0);
                 if save_path().exists() && ui.add_sized([300.0, 42.0], egui::Button::new(RichText::new("Continue").size(23.0))).clicked() {
                     match Game::load() {

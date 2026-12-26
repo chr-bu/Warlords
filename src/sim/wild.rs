@@ -1,5 +1,6 @@
 //! The wild things: herds, packs, shoals and birds, what they eat and what eats them.
 use super::*;
+use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[repr(u8)]
@@ -177,6 +178,16 @@ pub struct Wild {
     pub shots: Vec<(Vec2, Vec2)>,
     #[serde(skip)]
     pub splashes: Vec<Vec2>,
+    /// The way round that a dog has found to its master.
+    #[serde(skip)]
+    routes: HashMap<u32, Route>,
+}
+
+#[derive(Clone, Default)]
+struct Route {
+    to: Vec2,
+    way: Vec<Vec2>, // next point last
+    wait: f32, // before looking again
 }
 
 impl Wild {
@@ -270,6 +281,15 @@ impl Wild {
 
 fn can_walk(w: &World, p: Vec2) -> bool {
     World::inside(p) && w.occ_at(p) != OCC_BUILD && w.h(p) > 0.2 && w.slope(p) < 1.25
+}
+/// Those who go with people use bridges as well.
+fn on_foot(w: &World, p: Vec2) -> bool {
+    w.walkable(p) || can_walk(w, p)
+}
+/// Nothing in the way, and no water but under a bridge. The last steps do not count: people stand in doorways.
+fn clear_run(w: &World, a: Vec2, b: Vec2) -> bool {
+    let (n, dir) = (((b - a).length() - 2.0).max(0.0).ceil() as i32, (b - a).normalize_or_zero());
+    (1..=n).map(|k| a + dir * k as f32).all(|p| w.walkable(p) || can_walk(w, p) && !w.is_water(p))
 }
 fn can_swim(w: &World, p: Vec2) -> bool {
     if !World::inside(p) {
@@ -1142,6 +1162,33 @@ impl Sim {
         }
     }
 
+    /// Come to somebody: straight there if nothing is in the way, and otherwise by a path, over bridges too.
+    fn come_to(&mut self, w: &mut Wild, a: &mut Animal, at: Vec2, speed: f32) -> bool {
+        if clear_run(&self.world, a.pos, at) {
+            w.routes.remove(&a.id);
+            return travel(&self.world, a, speed, on_foot);
+        }
+        let r = w.routes.entry(a.id).or_default();
+        r.wait -= DT;
+        if r.wait <= 0.0 && (r.way.is_empty() || (r.to - at).length() > 5.0) {
+            r.way = self.world.path(&mut self.search, a.pos, at, false).unwrap_or_default();
+            r.way.reverse();
+            (r.to, r.wait) = (at, 1.5);
+        }
+        while r.way.last().is_some_and(|p| (*p - a.pos).length() < 1.4) {
+            r.way.pop();
+        }
+        match r.way.last() {
+            Some(&p) => {
+                a.goal = p;
+                travel(&self.world, a, speed, on_foot);
+                false
+            }
+            // No way at all: wait for them to come back.
+            None => (at - a.pos).length() > 6.0 || travel(&self.world, a, speed, on_foot),
+        }
+    }
+
     /// Dogs at their master's heel, and wild young that somebody has reared by hand.
     fn companion(&mut self, w: &mut Wild, a: &mut Animal, _fright: Option<Vec2>) {
         let o = self.p(a.owner.unwrap());
@@ -1156,14 +1203,14 @@ impl Sim {
                     foe = Some((d, q.pos));
                 }
             });
-            if let Some((_, p)) = foe.filter(|f| (f.1 - at).length() < 45.0 || indoors) {
+            if let Some((_, p)) = foe.filter(|f| ((f.1 - at).length() < 45.0 || indoors) && clear_run(&self.world, a.pos, f.1)) {
                 a.act = Act::Chase;
                 a.goal = p;
                 a.t = 1.2;
             }
         }
         if a.act == Act::Chase {
-            travel(&self.world, a, s.run, can_walk);
+            travel(&self.world, a, s.run, on_foot);
             if a.t <= 0.0 {
                 a.act = Act::Follow;
             }
@@ -1175,7 +1222,7 @@ impl Sim {
             if d > 3.5 && !afloat {
                 a.goal = at;
                 a.act = Act::Follow;
-                travel(&self.world, a, s.walk * 1.6, can_walk);
+                self.come_to(w, a, at, s.walk * 1.6);
             } else {
                 a.act = Act::Sleep;
             }
@@ -1191,7 +1238,8 @@ impl Sim {
         } else if (a.goal - at).length() > 3.6 {
             a.goal = at + (a.pos - at).normalize_or(Vec2::X) * 1.2;
         }
-        let there = travel(&self.world, a, if d > 6.0 { 5.0f32.min(s.run) } else if d > 3.0 { 2.7 } else { s.walk }, can_walk);
+        let speed = if d > 6.0 { 5.0f32.min(s.run) } else if d > 3.0 { 2.7 } else { s.walk };
+        let there = if d > 3.0 { self.come_to(w, a, at, speed) } else { travel(&self.world, a, speed, on_foot) };
         a.act = if there { Act::Idle } else { Act::Follow };
     }
 

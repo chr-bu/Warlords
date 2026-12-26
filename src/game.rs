@@ -1040,11 +1040,16 @@ mod tests {
 
     #[test]
     fn a_land_is_not_divided_in_a_hurry() {
-        let mut s = Sim::new(11, Rivals::Contested);
-        let free = s.holdings(0);
-        run(&mut s, 8 * 240);
-        println!("free: {free}, a year later {}", s.holdings(0));
-        assert!(s.holdings(0) < free && s.holdings(0) * 3 >= free);
+        // Lands differ, so it is the sum of a few that counts.
+        let l: Vec<(usize, usize)> = [11, 7, 3, 2].into_par_iter().map(|seed| {
+            let mut s = Sim::new(seed, Rivals::Contested);
+            let free = s.holdings(0);
+            run(&mut s, 8 * 240);
+            println!("land {seed}: free {free}, a year later {}", s.holdings(0));
+            (free, s.holdings(0))
+        }).collect();
+        let (free, left) = l.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+        assert!(left < free && left * 3 >= free, "{left} of {free}");
     }
 
     #[test]
@@ -1113,6 +1118,47 @@ mod tests {
                 assert!((0..1024).step_by(8).all(|k| [vec2(k as f32, 3.0), vec2(k as f32, 1020.0), vec2(3.0, k as f32), vec2(1020.0, k as f32)].into_iter().all(|p| s.world.h(p) < 0.0)));
             }
         }
+    }
+
+    #[test]
+    fn dogs_find_their_way_over_bridges() {
+        // The shepherd stands on one bank, a little way from the bridge, and the dog on the other.
+        let tries: Vec<(bool, bool)> = [7, 11, 3].into_par_iter().flat_map_iter(|seed| {
+            let mut s = Sim::new(seed, Rivals::None);
+            let dog = s.wild.animals.iter().find(|a| a.sp == Sp::Dog).unwrap().id;
+            let who = s.wild.get(dog).unwrap().owner.unwrap();
+            let mut out = vec![];
+            for b in s.world.bridges.clone() {
+                let side = |k: f32| b.p + b.dir * k * (b.len * 0.5 + 5.0) + b.dir.perp() * 14.0;
+                let (from, to) = (side(-1.0), side(1.0));
+                let wet = (0..=20).any(|k| s.world.is_water(from.lerp(to, k as f32 / 20.0)));
+                if !s.world.walkable(from) || !s.world.walkable(to) || !s.world.connected(from, to) || !wet {
+                    continue;
+                }
+                let a = s.wild.animals.iter_mut().find(|a| a.id == dog).unwrap();
+                (a.pos, a.prev, a.goal, a.act) = (from, from, from, Act::Follow);
+                let (mut there, mut deck) = (false, false);
+                for _ in 0..40 * 20 {
+                    let p = s.pm(who);
+                    (p.pos, p.prev, p.inside, p.afloat) = (to, to, false, false);
+                    p.path.clear();
+                    s.tick();
+                    let a = s.wild.get(dog).unwrap();
+                    deck |= (a.pos - b.p).length() < 2.5;
+                    there |= (a.pos - to).length() < 5.0;
+                }
+                if !there {
+                    let a = s.wild.get(dog).unwrap();
+                    let way = s.world.path(&mut s.search, from, to, false).map(|p| p.windows(2).map(|w| (w[1] - w[0]).length()).sum::<f32>());
+                    println!("land {seed}: {:?}, still {:.0} m off, moved {:.0} m, path of {way:?} m, bridge {:.0} m long", a.act, (a.pos - to).length(), (a.pos - from).length(), b.len);
+                }
+                out.push((there, deck));
+            }
+            out
+        }).collect();
+        let (n, there, deck) = (tries.len(), tries.iter().filter(|t| t.0).count(), tries.iter().filter(|t| t.1).count());
+        println!("{there} of {n} came across, {deck} by the bridge");
+        assert!(n >= 5 && there == n && deck * 2 > n);
     }
 
     #[test]

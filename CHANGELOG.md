@@ -5,7 +5,11 @@ What has changed in each release of Warlords, newest first. The downloads are on
 
 ## Unreleased
 
-Nothing yet.
+### New
+- The start screen shows the version.
+
+### Fixed
+- Dogs no longer get stuck at rivers. They find their way to the bridge, and do not chase foxes and wolves on the far bank.
 
 ## 0.1.3 (2026-12-26)
 

@@ -668,6 +668,11 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             }
         } else {
             p.y = w.h(pos).max(surface(pos) - 0.4 * size);
+            // Up on a bridge, in the company of people.
+            let deck = w.stand(pos);
+            if a.owner.is_some() && deck > surface(pos) + 0.02 {
+                p.y = deck;
+            }
             if v > 3.0 {
                 (22, ph)
             } else if v > 0.05 {
