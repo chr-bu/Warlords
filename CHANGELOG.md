@@ -5,6 +5,10 @@ What has changed in each release of Warlords, newest first. The downloads are on
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.4 (2026-12-26)
+
 ### New
 - The start screen shows the version.
 - Sail on: when most of a land looks to you, you can sail to a new island of another shape, or stay in peace and sail later from the menu.
