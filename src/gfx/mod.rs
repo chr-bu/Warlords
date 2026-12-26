@@ -179,7 +179,16 @@ fn shadow_maps(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scmp: &wgp
 }
 
 pub fn wgpu_instance() -> wgpu::Instance {
-    wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN }, ..Default::default() })
+    let of = |backends| wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, ..Default::default() });
+    if cfg!(target_os = "macos") {
+        return of(wgpu::Backends::METAL);
+    }
+    let inst = of(wgpu::Backends::VULKAN);
+    // Some PCs have no Vulkan driver, but every one has DirectX 12.
+    if cfg!(windows) && (std::env::args().any(|a| a == "--dx12") || inst.enumerate_adapters(wgpu::Backends::VULKAN).is_empty()) {
+        return of(wgpu::Backends::DX12);
+    }
+    inst
 }
 
 impl Gpu {
@@ -189,7 +198,7 @@ impl Gpu {
             compatible_surface: surface,
             force_fallback_adapter: false,
         }))
-        .expect("no graphics card with Vulkan or Metal found");
+        .expect("no graphics card with Vulkan, Metal or DirectX 12 found");
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: wgpu::Features::FLOAT32_FILTERABLE | wgpu::Features::INDIRECT_FIRST_INSTANCE,
             required_limits: wgpu::Limits { max_texture_dimension_2d: 8192, ..Default::default() },

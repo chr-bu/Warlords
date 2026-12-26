@@ -76,6 +76,10 @@ const BEFORE_CRAFTS: &[u8; 8] = b"WARLRD02";
 const BEFORE_WILDLIFE: &[u8; 8] = b"WARLRD01";
 
 pub fn save_path() -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(d) = std::env::var("APPDATA") {
+        return PathBuf::from(d).join("Warlords").join("land.save");
+    }
     let base = std::env::var("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(std::env::var("HOME").unwrap_or(".".into())).join(".local/share"));
     base.join("warlords/land.save")
 }

@@ -1,3 +1,4 @@
+#![cfg_attr(windows, windows_subsystem = "windows")] // no console window beside the game
 mod app;
 mod audio;
 mod game;
@@ -5,6 +6,8 @@ mod gfx;
 mod sim;
 mod ui;
 mod util;
+#[cfg(windows)]
+mod windows;
 mod world;
 
 /// Reads `--name value` from the command line.
@@ -17,6 +20,8 @@ fn num(name: &str, or: f32) -> f32 {
 }
 
 fn main() {
+    #[cfg(windows)]
+    windows::prepare();
     let flag = |n: &str| std::env::args().any(|a| a == n);
     let clock = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_secs() as u32 % 100_000);
     if flag("--simulate") {

@@ -124,6 +124,8 @@ impl ApplicationHandler for App {
         }
         let full = (!self.windowed).then_some(Fullscreen::Borderless(None));
         let at = Window::default_attributes().with_title("Warlords").with_inner_size(winit::dpi::LogicalSize::new(1800, 900)).with_fullscreen(full);
+        #[cfg(windows)]
+        let at = at.with_window_icon(<winit::window::Icon as winit::platform::windows::IconExtWindows>::from_resource(1, None).ok());
         let window = Arc::new(el.create_window(at).expect("window"));
         let inst = gfx::wgpu_instance();
         let surface = inst.create_surface(window.clone()).expect("surface");

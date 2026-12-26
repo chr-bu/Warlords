@@ -17,13 +17,23 @@ Needs Apple's command line tools (`xcode-select --install`) and Rust (https://ru
 
 This builds the game and puts `Warlords.app` in your own Applications folder. Run it again after an update.
 
+### On Windows
+
+The Windows version is built on Linux:
+
+    sudo apt install gcc-mingw-w64-x86-64 zip
+    rustup target add x86_64-pc-windows-gnu
+    ./windows/build-zip.sh
+
+That makes `target/Warlords-windows.zip`. On the PC, unpack it and start `Warlords.exe`; there is nothing to install. It needs 64-bit Windows 10 or 11. The game uses Vulkan, or DirectX 12 where there is none (`--dx12` insists on it).
+
 ### Options and settings
 
 Options: `--windowed`, `--seed 42`, `--scale 1.3` (text size), `--sharp 0.7` (scenery resolution), `--fps`, `--mute`, `--no-vsync`.
 
 The menu (Esc) has the sharpness of the scenery, lighter grass and shadows, and text size. Settings are kept in `settings.txt` beside the save.
 
-The game saves itself every five minutes and when you leave, to `~/.local/share/warlords/`, on Linux and Mac alike. Saves can be copied between them.
+The game saves itself every five minutes and when you leave, to `~/.local/share/warlords/` on Linux and Mac, and `%APPDATA%\Warlords` on Windows. Saves can be copied between them.
 
 ## Smithies and walls
 

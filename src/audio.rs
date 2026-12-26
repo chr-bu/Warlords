@@ -1,5 +1,6 @@
 //! Sound made on the spot: weather, birds, crickets, and slow plucked music.
-//! Talks to PulseAudio/PipeWire through libpulse-simple, loaded when the game starts, or to a Mac's AudioToolbox.
+//! Talks to PulseAudio/PipeWire through libpulse-simple, loaded when the game starts, to a Mac's
+//! AudioToolbox, or to Windows' waveOut.
 use crate::util::Rng;
 use std::sync::{Arc, Mutex};
 
@@ -32,12 +33,14 @@ pub fn start() -> Arc<Mutex<Mix>> {
     mix
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 use pulse::play;
 #[cfg(target_os = "macos")]
 use mac::play;
+#[cfg(windows)]
+use wave::play;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 mod pulse {
     use super::*;
     use std::ffi::{CString, c_char, c_int, c_void};
@@ -76,6 +79,92 @@ mod pulse {
                     return Err("the sound server went away".into());
                 }
             }
+        }
+    }
+}
+
+#[cfg(windows)]
+mod wave {
+    use super::*;
+    use std::ffi::c_void;
+
+    /// WAVEFORMATEX, which mmsystem packs to one byte
+    #[repr(C, packed)]
+    struct Format {
+        tag: u16,
+        channels: u16,
+        rate: u32,
+        bytes_a_second: u32,
+        frame_bytes: u16,
+        bits: u16,
+        extra: u16,
+    }
+    /// WAVEHDR
+    #[repr(C)]
+    struct Header {
+        data: *mut c_void,
+        bytes: u32,
+        recorded: u32,
+        user: usize,
+        flags: u32,
+        loops: u32,
+        next: *mut Header,
+        reserved: usize,
+    }
+    const DONE: u32 = 1;
+
+    #[link(name = "winmm")]
+    unsafe extern "system" {
+        fn waveOutOpen(out: *mut *mut c_void, device: u32, format: *const Format, callback: usize, user: usize, flags: u32) -> u32;
+        fn waveOutPrepareHeader(out: *mut c_void, h: *mut Header, size: u32) -> u32;
+        fn waveOutWrite(out: *mut c_void, h: *mut Header, size: u32) -> u32;
+        fn waveOutUnprepareHeader(out: *mut c_void, h: *mut Header, size: u32) -> u32;
+        fn waveOutReset(out: *mut c_void) -> u32;
+        fn waveOutClose(out: *mut c_void) -> u32;
+    }
+
+    pub fn play(mix: Arc<Mutex<Mix>>) -> Result<(), Box<dyn std::error::Error>> {
+        const SIZE: u32 = size_of::<Header>() as u32;
+        let ok = |what: &str, code: u32| if code == 0 { Ok(()) } else { Err(format!("{what} failed ({code})")) };
+        // 32-bit float (3) in stereo
+        let f = Format { tag: 3, channels: 2, rate: RATE as u32, bytes_a_second: RATE as u32 * 8, frame_bytes: 8, bits: 32, extra: 0 };
+        let mut syn = Synth::new();
+        let mut bufs = vec![vec![0f32; 1024 * 2]; 5];
+        // SAFETY: the declarations match mmeapi.h. Buffers and headers stay in place until the device
+        // has been reset, and one is only written to when the device is done with it.
+        unsafe {
+            let mut out = std::ptr::null_mut();
+            ok("opening the sound output", waveOutOpen(&mut out, u32::MAX, &f, 0, 0, 0))?; // -1: whichever is the usual one
+            let mut heads: Vec<Header> = bufs.iter_mut().map(|b| Header { data: b.as_mut_ptr().cast(), bytes: b.len() as u32 * 4, recorded: 0, user: 0, flags: 0, loops: 0, next: std::ptr::null_mut(), reserved: 0 }).collect();
+            let heads = heads.as_mut_ptr();
+            let mut run = || -> Result<(), String> {
+                for k in 0..bufs.len() {
+                    ok("making a sound buffer", waveOutPrepareHeader(out, heads.add(k), SIZE))?;
+                    (*heads.add(k)).flags |= DONE;
+                }
+                loop {
+                    for k in 0..bufs.len() {
+                        let h = heads.add(k);
+                        if std::ptr::read_volatile(&raw const (*h).flags) & DONE == 0 {
+                            continue;
+                        }
+                        let m = mix.lock().unwrap().clone();
+                        if m.stop {
+                            return Ok(());
+                        }
+                        syn.fill(&m, std::slice::from_raw_parts_mut((*h).data.cast::<f32>(), (*h).bytes as usize / 4));
+                        ok("playing sound", waveOutWrite(out, h, SIZE))?;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            };
+            let r = run();
+            waveOutReset(out);
+            for k in 0..bufs.len() {
+                waveOutUnprepareHeader(out, heads.add(k), SIZE);
+            }
+            waveOutClose(out);
+            Ok(r?)
         }
     }
 }
