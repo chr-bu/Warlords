@@ -5,6 +5,10 @@ What has changed in each release of Warlords, newest first. The downloads are on
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.5 (2026-12-26)
+
 ### New
 - Fog of war in Rivals mode: you only see the hosts of the other lords in your own land, near your own hosts, and where you have a spy. Villages, people at their work and wildlife are always in view, and so is who holds which village. The minimap is duller where nobody of yours can see, and shows for a day where a host was last seen.
 - Spies: choose a village that is not yours and send a spy there, for 40 wares. A real villager walks there dressed as a trader and tells you of every host in the place. They can join one of those hosts, and then you see it wherever it goes, how strong it is and where it is heading. You can have two.
