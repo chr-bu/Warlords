@@ -856,6 +856,41 @@ fn chronicle(ctx: &egui::Context, g: &mut Game) {
     }
 }
 
+/// A soft glow that fades towards its edge.
+fn halo(p: &egui::Painter, c: Pos2, r: f32, col: Color32) {
+    const N: u32 = 32;
+    let mut m = egui::Mesh::default();
+    m.colored_vertex(c, col);
+    for (ring, (far, glow)) in [(0.4, 0.8), (0.65, 0.35), (1.0, 0.0)].into_iter().enumerate() {
+        let first = 1 + ring as u32 * N;
+        for i in 0..N {
+            m.colored_vertex(c + Vec2::angled(i as f32 / N as f32 * std::f32::consts::TAU) * r * far, col.gamma_multiply(glow));
+            let (a, b) = (first + i, first + (i + 1) % N);
+            if ring == 0 {
+                m.add_triangle(0, a, b);
+            } else {
+                m.add_triangle(a - N, a, b);
+                m.add_triangle(a - N, b, b - N);
+            }
+        }
+    }
+    p.add(m);
+}
+
+/// North is up, as on the map. The needle points the way the camera looks.
+fn compass(p: &egui::Painter, c: Pos2, yaw: f32) {
+    p.circle(c, 22.0, PANEL, Stroke::new(1.0_f32, GOLD.gamma_multiply(0.6)));
+    for d in [vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(-1.0, 0.0)] {
+        p.line_segment([c + d * 16.0, c + d * 19.0], Stroke::new(1.5_f32, DIM));
+    }
+    p.text(c - vec2(0.0, 15.5), Align2::CENTER_CENTER, "N", FontId::proportional(12.0), INK);
+    let ahead = vec2(-yaw.sin(), -yaw.cos());
+    let side = ahead.rot90() * 4.0;
+    for (tip, col) in [(ahead * -8.0, DIM), (ahead * 11.0, GOLD)] {
+        p.add(egui::Shape::convex_polygon(vec![c + tip, c + side, c - side], col, Stroke::NONE));
+    }
+}
+
 fn minimap(ctx: &egui::Context, g: &mut Game) {
     if g.mini.is_none() {
         let n = 320usize;
@@ -895,10 +930,18 @@ fn minimap(ctx: &egui::Context, g: &mut Game) {
             let p = ui.painter_at(r);
             p.image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             let at = |w: V2| r.min + vec2(w.x, w.y) / 1024.0 * r.width();
+            let chosen = g.active.and_then(|a| g.sim.host(a));
+            if let Some(h) = chosen {
+                // Swells and fades about every three seconds.
+                let k = 0.5 + 0.5 * (ui.input(|i| i.time) * 2.1).sin() as f32;
+                halo(&p, at(h.pos), 17.0 + 4.0 * k, Color32::from_rgb(255, 226, 140).gamma_multiply(0.75 + 0.25 * k));
+            }
             for v in &g.sim.villages {
                 p.rect(Rect::from_center_size(at(v.c), Vec2::splat(9.0)), 2.0, realm_col(v.realm), Stroke::new(1.5_f32, Color32::from_rgb(30, 24, 18)), StrokeKind::Outside);
             }
-            for h in g.sim.hosts.iter().filter(|h| h.militia.is_none()) {
+            // The chosen captain goes last, on top of any others in the same place.
+            let others = g.sim.hosts.iter().filter(|h| h.militia.is_none() && Some(h.id) != g.active);
+            for h in others.chain(chosen) {
                 p.circle(at(h.pos), 4.0, realm_col(h.realm), Stroke::new(1.5_f32, Color32::WHITE));
             }
             // The part of the land in view.
@@ -909,6 +952,7 @@ fn minimap(ctx: &egui::Context, g: &mut Game) {
             } else {
                 p.circle_stroke(at(g.cam.at), 7.0, Stroke::new(1.5_f32, INK));
             }
+            compass(&p, r.min + Vec2::splat(28.0), g.cam.yaw);
             if let Some(m) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
                 let w = (m - r.min) / r.width() * 1024.0;
                 g.goal.at = glam::vec2(w.x, w.y);
