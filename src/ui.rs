@@ -124,7 +124,9 @@ fn pt(ctx: &egui::Context, p: V2) -> Pos2 {
     pos2(p.x / k, p.y / k)
 }
 
-fn labels(ctx: &egui::Context, g: &Game) {
+fn labels(ctx: &egui::Context, g: &mut Game) {
+    let mut names = vec![];
+    let over = ctx.pointer_hover_pos().filter(|_| g.mode == Mode::Play && !ctx.is_pointer_over_area());
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, "labels".into()));
     let ring = |c: V2, r: f32, col: Color32, w: f32| {
         let pts: Vec<Pos2> = (0..=40).filter_map(|k| {
@@ -160,21 +162,31 @@ fn labels(ctx: &egui::Context, g: &Game) {
         let ids = ["top", "card", "news", "mini", "captains"].map(egui::Id::new);
         ids.into_iter().filter(|&i| m.areas().is_visible(&egui::LayerId::new(egui::Order::Middle, i))).filter_map(|i| m.area_rect(i)).collect()
     });
-    let tag = |at: Pos2, s: &str, size: f32, r: u8, a: f32| {
+    let tag = |at: Pos2, s: &str, size: f32, r: u8, a: f32, link: bool| {
         let ga = p.layout_no_wrap(s.into(), FontId::proportional(size), INK.gamma_multiply(a));
         let rect = Rect::from_center_size(at, ga.size() + vec2(24.0, 5.0));
         if panels.iter().any(|p| p.intersects(rect)) {
-            return;
+            return None;
         }
-        p.rect(rect, 4.0, PANEL.gamma_multiply(a * 0.85), Stroke::new(1.0_f32, EDGE.gamma_multiply(a)), StrokeKind::Inside);
+        let edge = if link && over.is_some_and(|o| rect.contains(o)) {
+            ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            GOLD
+        } else {
+            EDGE
+        };
+        p.rect(rect, 4.0, PANEL.gamma_multiply(a * 0.85), Stroke::new(1.0_f32, edge.gamma_multiply(a)), StrokeKind::Inside);
         p.rect_filled(Rect::from_min_size(rect.min, vec2(6.0, rect.height())), 3.0, realm_col(r).gamma_multiply(a));
         p.galley(rect.min + vec2(15.0, 2.5), ga, INK);
+        Some(rect)
     };
     if g.cam.dist > 45.0 {
         let a = ((g.cam.dist - 45.0) / 30.0).clamp(0.0, 1.0);
-        for v in &g.sim.villages {
+        for (i, v) in g.sim.villages.iter().enumerate() {
             if let Some(q) = g.project(g.on_ground(v.c) + glam::Vec3::Y * 14.0) {
-                tag(pt(ctx, q), &v.name, 19.0, v.realm, a);
+                if let Some(r) = tag(pt(ctx, q), &v.name, 19.0, v.realm, a, a > 0.3).filter(|_| a > 0.3) {
+                    let k = ctx.pixels_per_point();
+                    names.push((V2::new(r.min.x, r.min.y) * k, V2::new(r.max.x, r.max.y) * k, i));
+                }
             }
         }
     }
@@ -183,9 +195,10 @@ fn labels(ctx: &egui::Context, g: &Game) {
             continue;
         }
         if let Some(q) = g.project(g.on_ground(g.sim.p(h.captain).pos) + glam::Vec3::Y * 4.4) {
-            tag(pt(ctx, q), &format!("{} · {}", g.sim.p(h.captain).name, h.size()), 16.0, h.realm, 1.0);
+            tag(pt(ctx, q), &format!("{} · {}", g.sim.p(h.captain).name, h.size()), 16.0, h.realm, 1.0, false);
         }
     }
+    g.names = names;
 }
 
 fn top(ctx: &egui::Context, g: &mut Game) {
@@ -463,6 +476,16 @@ fn village(ui: &mut egui::Ui, g: &mut Game, v: usize, next: &mut Option<Sel>) {
         }
     }
     ui.add_space(4.0);
+    if vil.realm == PLAYER {
+        let l = s.loyalty(v);
+        ui.label(if l >= loyal::LOYAL {
+            RichText::new("Loyal to you.").color(DIM)
+        } else if l >= loyal::SULLEN {
+            RichText::new("Still getting used to you. No followers yet.").color(GOLD)
+        } else {
+            RichText::new("Sullen. They may rise unless a captain stays.").color(Color32::from_rgb(232, 122, 92))
+        });
+    }
     ui.label(RichText::new("Whom they look to").color(DIM));
     for r in 0..REALMS {
         if vil.hearts[r] > 1.0 && (r > 0 || vil.realm == 0) {
@@ -495,7 +518,7 @@ fn village(ui: &mut egui::Ui, g: &mut Game, v: usize, next: &mut Option<Sel>) {
     let s = &g.sim;
     if ours {
         let (have, lim) = (s.captains(PLAYER), s.captain_limit(PLAYER));
-        let r = ui.add_enabled(have < lim, egui::Button::new("Name a new captain")).on_disabled_hover_text("Every second village you win lets you name another captain.");
+        let r = ui.add_enabled(have < lim && s.loyal(v), egui::Button::new("Name a new captain")).on_disabled_hover_text("Every second village that is loyal to you lets you name another captain.");
         if r.clicked() {
             if let Some(h) = g.sim.raise_captain(v, PLAYER) {
                 g.sim.muster(h, v, 5);
@@ -786,9 +809,9 @@ fn ask(ctx: &egui::Context, g: &mut Game) {
             };
             if !own {
                 b(ui, "Win them over", Deed::WinOver, match posture {
-                    Posture::Gentle => "Stay a while, talk and lend a hand until they choose you.".into(),
-                    Posture::Firm => format!("Press them to join. Your host must be stronger than their {guard:.0}{}.", if shut { ", walls included, or the gates stay shut" } else { "" }),
-                    Posture::Fierce => format!("Take the village by force against a strength of about {guard:.0}.{}", if shut { " The gates are shut and must be broken down first, under fire from the walls." } else { "" }),
+                    Posture::Gentle => "Stay some days, talk and lend a hand until they choose you.".into(),
+                    Posture::Firm => format!("Press them to join. Quicker, but they stay wary for long. Your host must be stronger than their {guard:.0}{}.", if shut { ", walls included, or the gates stay shut" } else { "" }),
+                    Posture::Fierce => format!("Take the village by force against a strength of about {guard:.0}. They will be sullen, and may rise when you leave.{}", if shut { " The gates are shut and must be broken down first, under fire from the walls." } else { "" }),
                 });
             }
             b(ui, "Ask for followers", Deed::Muster, "More people join if you are less gentle, but the village sours.".into());

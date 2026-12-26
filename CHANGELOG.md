@@ -7,6 +7,16 @@ What has changed in each release of Warlords, newest first. The downloads are on
 
 ### New
 - When a renowned captain falls in battle, their home village raises a monument to them near the green. Click it to see whom it honours.
+- Village names on the map can be clicked, just like the fire on the green. A right-click on a name sends your captain there.
+- A village's panel tells whether its people are loyal to you, still getting used to you, or sullen.
+
+### Changed
+- Winning a land takes years instead of days. A gentle captain needs two or three days to win a village over, and the panel shows how far it has come.
+- Villages remember how they were won. Those that joined gladly are soon loyal; those taken by force are sullen for long, and may rise and leave you unless a captain stays with them.
+- Only loyal villages send followers and count towards new captains.
+- A gift of food wins fewer hearts than before.
+- Winter is quiet: the other lords start no campaigns, and hosts walk slower and eat more.
+- The same rules hold for the other lords.
 
 ## 0.1.2 (2026-12-26)
 

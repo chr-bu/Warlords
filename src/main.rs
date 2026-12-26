@@ -213,7 +213,11 @@ fn shots(seed: u32) {
 
 fn simulate(seed: u32, years: f32) {
     let t = std::time::Instant::now();
-    let r = if arg("--rivals").as_deref() == Some("neighbourly") { sim::Rivals::Neighbourly } else { sim::Rivals::Contested };
+    let r = match arg("--rivals").as_deref() {
+        Some("none") => sim::Rivals::None,
+        Some("neighbourly") => sim::Rivals::Neighbourly,
+        _ => sim::Rivals::Contested,
+    };
     let mut s = sim::Sim::new(seed, r);
     println!("land in {:?}: {} villages, {} people, {} trees, {} rivers, {} bridges, {} fields", t.elapsed(), s.villages.len(), s.live.len(), s.world.trees.len(), s.world.rivers.len(), s.world.bridges.len(), s.fields.len());
     let t = std::time::Instant::now();
@@ -308,7 +312,7 @@ fn stand_in(s: &mut sim::Sim) {
         }
     }
     if s.captains(PLAYER) < s.captain_limit(PLAYER) {
-        if let Some(&v) = ours.iter().max_by_key(|&&v| s.villages[v].folk.len()) {
+        if let Some(&v) = ours.iter().filter(|&&v| s.loyal(v)).max_by_key(|&&v| s.villages[v].folk.len()) {
             if let Some(h) = s.raise_captain(v, PLAYER) {
                 s.muster(h, v, 5);
             }
@@ -320,8 +324,16 @@ fn stand_in(s: &mut sim::Sim) {
         let h = s.host(id).unwrap();
         let (pos, size, food, might) = (h.pos, h.size(), h.food, s.might(h));
         let near = |l: Vec<usize>| l.into_iter().filter(|&v| s.world.connected(pos, s.villages[v].c)).min_by(|&a, &b| (s.villages[a].c - pos).length().total_cmp(&(s.villages[b].c - pos).length()));
-        let home = near(ours.iter().copied().filter(|&v| size >= 15 || s.villages[v].hearts[1] > 50.0).collect());
+        let home = near(ours.iter().copied().filter(|&v| size >= 15 || s.villages[v].hearts[1] > 60.0).collect());
         let goal = near((0..s.villages.len()).filter(|v| !ours.contains(v) && !aimed.contains(v)).collect());
+        // Sit with the sullen until they come round.
+        let restless = near(ours.iter().copied().filter(|&v| s.villages[v].hearts[1] < loyal::SULLEN && s.holdings(PLAYER) > 1 && !s.hosts.iter().any(|h| h.id != id && h.realm == PLAYER && (h.pos - s.villages[v].c).length() < 24.0)).collect());
+        if let Some(v) = restless {
+            if (pos - s.villages[v].c).length() > 24.0 {
+                s.order(id, Order::Village(v as u16, Deed::Visit));
+            }
+            continue;
+        }
         let (order, posture) = match (home, goal) {
             (Some(v), _) if size < 15 => (Order::Village(v as u16, Deed::Muster), Posture::Firm),
             (Some(v), _) if food < size as f32 * 2.0 => (Order::Village(v as u16, Deed::Provision), Posture::Firm),

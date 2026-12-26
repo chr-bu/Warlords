@@ -37,6 +37,10 @@ The menu (Esc) has the sharpness of the scenery, lighter grass and shadows, and 
 
 The game saves itself every five minutes and when you leave, to `~/.local/share/warlords/` on Linux and Mac, and `%APPDATA%\Warlords` on Windows. Saves can be copied between them.
 
+## Winning a land
+
+There is no hurry: a land takes several years. A gentle captain wins a village in two or three days of talk and help. A firm one is quicker if the host is strong, and a fierce one takes the village by force. The people remember which it was. Until they are loyal they send no followers, and sullen ones may rise and leave you unless a captain stays with them. In winter the other lords keep to their villages.
+
 ## Captains
 
 Captains learn by doing, and lose what they know only when they die. Choose one to see how far they have come.
@@ -73,6 +77,7 @@ Add `--bench` to time each picture. `--shots` renders without a window: day, vil
 - `src/sim/people.rs`: what each person does from moment to moment
 - `src/sim/life.rs`: friendship, marriage, birth, death, moving house
 - `src/sim/hosts.rs`: captains, winning villages, stand-offs, skirmishes, rival lords
+- `src/sim/loyal.rs`: how loyal villages are, how fast hearts are won, and risings
 - `src/sim/lords.rs`: what the other lords want in a contested land, and how they go about it
 - `src/sim/captain.rs`: what captains learn and what it is worth. A new skill is a row in `Knack::spec`
 - `src/sim/craft.rs`: ploughs, bows and swords, iron mines, missiles, walls and sieges. A new weapon is a row in `Make::spec`, a new missile a row in `Missile::spec`

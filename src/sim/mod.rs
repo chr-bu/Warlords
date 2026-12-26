@@ -4,6 +4,7 @@ pub mod craft;
 pub mod hosts;
 pub mod life;
 pub mod lords;
+pub mod loyal;
 pub mod names;
 pub mod people;
 pub mod setup;

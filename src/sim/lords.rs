@@ -89,7 +89,7 @@ impl Sim {
             });
             if won {
                 // Time to settle in. The first villages of a young land are taken in one go.
-                lord.rest = self.ticks + if self.holdings(realm) < 4 { 200 } else { 1_100 };
+                lord.rest = self.ticks + if self.holdings(realm) < 4 { 2_400 } else { 9_000 };
             }
             self.lords[realm as usize] = lord;
         }
@@ -153,8 +153,9 @@ impl Sim {
             }
         }
         // A few things at a time, and a rest in between.
-        // Content with two fifths of the land: nobody swallows it whole, and there is always a way back.
-        let room = if own.len() >= self.villages.len() * 2 / 5 + nat.busy { 0 } else { 1 + own.len() / 4 + nat.busy };
+        // Content with a third of the land: nobody swallows it whole, and there is always a way back.
+        // Nor does anybody set out in winter.
+        let room = if self.season() == Season::Winter || own.len() >= self.villages.len() / 3 + nat.busy { 0 } else { 1 + own.len() / 4 + nat.busy };
         while !ready.is_empty() && now >= lord.rest && lord.plans.iter().filter(|p| matches!(p.aim, Aim::Win(_))).count() < room {
             let Some(c) = self.choose(realm, lord, &ready, &nat) else { break };
             ready.retain(|h| !c.hosts.contains(h));
@@ -190,7 +191,7 @@ impl Sim {
             return;
         }
         // From the village with most hands to spare.
-        let v = (0..self.villages.len()).filter(|&v| self.villages[v].realm == realm).max_by_key(|&v| self.able(v));
+        let v = (0..self.villages.len()).filter(|&v| self.villages[v].realm == realm).filter(|&v| self.loyal(v)).max_by_key(|&v| self.able(v));
         if let Some(v) = v.filter(|&v| self.able(v) >= 14) {
             if let Some(h) = self.raise_captain(v, realm) {
                 self.muster(h, v, 6);
@@ -226,7 +227,9 @@ impl Sim {
     fn exposed(&self, v: usize, realm: u8) -> f32 {
         let c = self.villages[v].c;
         let foes = self.villages.iter().filter(|o| o.realm != realm && o.realm != 0 && (o.c - c).length() < 300.0).count() as f32;
-        foes * 10.0 + 100.0 - self.villages[v].hearts[realm as usize]
+        let sullen = if self.loyalty(v) < loyal::SULLEN && realm == self.villages[v].realm { 60.0 } else { 0.0 };
+        let kept = if sullen > 0.0 && self.keeper_host(v).is_some() { 40.0 } else { 0.0 };
+        foes * 10.0 + 100.0 - self.villages[v].hearts[realm as usize] + sullen - kept
     }
 
     /// Walls for the villages that lie worst, as far as the lord can afford to have people breaking stone.
@@ -267,7 +270,7 @@ impl Sim {
             let far = (vil.c - pos).length() * 0.12;
             let racks = self.town(v).weapons() as f32 * 1.5;
             match deed {
-                Deed::Muster if vil.hearts[vil.realm as usize] < 45.0 || self.able(v) < 12 => f32::MIN,
+                Deed::Muster if vil.hearts[vil.realm as usize] < loyal::LOYAL + 8.0 || self.able(v) < 12 => f32::MIN,
                 Deed::Muster => self.able(v) as f32 + racks - far,
                 Deed::Provision => vil.food * 0.05 - far,
                 _ => racks - far,
@@ -305,6 +308,10 @@ impl Sim {
             }
             // Nobody takes the player's last village: you cannot lose.
             if vil.realm == PLAYER && self.holdings(PLAYER) <= 1 {
+                continue;
+            }
+            // One that has just been fought over is not worth another fight yet.
+            if vil.realm != 0 && self.loyalty(v) < loyal::SULLEN {
                 continue;
             }
             let near = (0..total).filter(|&o| self.villages[o].realm == realm && self.world.connected(vil.c, self.villages[o].c)).min_by(|&a, &b| (self.villages[a].c - vil.c).length().total_cmp(&(self.villages[b].c - vil.c).length()));
@@ -387,7 +394,7 @@ impl Sim {
         c.time += 1.0;
         let v = c.aim.place();
         let (at, holder) = (self.villages[v].c, self.villages[v].realm);
-        if c.hosts.is_empty() || c.time > 420.0 || (holder == realm) != matches!(c.aim, Aim::Relieve(_)) {
+        if c.hosts.is_empty() || c.time > 1_600.0 || (holder == realm) != matches!(c.aim, Aim::Relieve(_)) {
             return false;
         }
         if c.hosts.iter().any(|&h| self.host(h).unwrap().note.starts_with("There is no way")) {
@@ -423,6 +430,9 @@ impl Sim {
             return true;
         }
 
+        if self.season() == Season::Winter && c.stage != Stage::Strike {
+            return false;
+        }
         // Second thoughts, on the road or in sight of the place.
         let (press, force) = self.price(v, realm);
         let fighting = c.hosts.iter().any(|&h| self.host(h).unwrap().fighting);

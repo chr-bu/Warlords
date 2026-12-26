@@ -47,6 +47,7 @@ pub struct Game {
     pub toast: Option<(String, f32)>,
     pub ping: Option<(Vec2, f32)>,
     pub won_seen: bool,
+    pub names: Vec<(Vec2, Vec2, usize)>, // where village names are on the screen, to be clicked
     pub fresh_land: bool, // the renderer must reload the ground
     pub splat_age: f32,
     pub since_save: f32,
@@ -132,7 +133,7 @@ impl Game {
         let seen = sim.events.len();
         Game {
             sim, decor, goal: cam.clone(), cam, vp: Mat4::IDENTITY, eye: Vec3::ZERO, size: vec2(1.0, 1.0), sel: Sel::None, active, follow: false, speed: 1.0, paused: false,
-            acc: 0.0, mode: Mode::Title, all_news: false, news: true, help: false, borders: true, ask: None, toast: None, ping: None, won_seen, fresh_land: true,
+            acc: 0.0, mode: Mode::Title, all_news: false, news: true, help: false, borders: true, ask: None, toast: None, ping: None, won_seen, names: vec![], fresh_land: true,
             splat_age: 0.0, since_save: 0.0, new_seed: 0, new_rivals: Rivals::Neighbourly, mini: None, quit: false, music: true, sound: true, scale: if MAC { 1.0 } else { 1.1 }, seen,
             sharp: if MAC { 0.7 } else { 1.0 }, sharp_now: 1.0, ease: MAC, light: MAC, log: 0.0,
         }
@@ -340,7 +341,14 @@ impl Game {
         None
     }
 
+    /// The village whose name is under the pointer.
+    pub fn name_at(&self, px: Vec2) -> Option<usize> {
+        self.names.iter().rev().find(|(a, b, _)| px.cmpge(*a).all() && px.cmple(*b).all()).map(|n| n.2)
+    }
     pub fn pick(&self, px: Vec2) -> Sel {
+        if let Some(v) = self.name_at(px) {
+            return Sel::Village(v);
+        }
         let mut best: (f32, Sel) = (f32::MAX, Sel::None);
         let k = self.size.y / 1440.0;
         for &id in &self.sim.live {
@@ -412,6 +420,10 @@ impl Game {
 
     pub fn right_click(&mut self, px: Vec2) {
         let Some(h) = self.active else { return self.say("You have no captain to send.") };
+        if let Some(v) = self.name_at(px) {
+            self.ask = Some((v, px));
+            return;
+        }
         // An enemy captain or soldier under the pointer: ride to meet them.
         if let Sel::Person(p) = self.pick(px) {
             if let Some(o) = self.sim.p(p).host.and_then(|x| self.sim.host(x)) {
@@ -1019,10 +1031,87 @@ mod tests {
     }
 
     #[test]
-    fn lords_join_forces_and_spare_the_last_village() {
-        // The player looks on. The others divide the land, but nobody is ever put out of the game.
-        let mut s = Sim::new(7, Rivals::Contested);
+    fn a_land_is_not_divided_in_a_hurry() {
+        let mut s = Sim::new(11, Rivals::Contested);
         let free = s.holdings(0);
+        run(&mut s, 8 * 240);
+        println!("free: {free}, a year later {}", s.holdings(0));
+        assert!(s.holdings(0) < free && s.holdings(0) * 3 >= free);
+    }
+
+    #[test]
+    fn a_sullen_village_rises_unless_a_captain_stays() {
+        let start = |hearts: f32| {
+            let mut s = Sim::new(7, Rivals::None);
+            let home = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+            let v = s.villages[home].near[0] as usize;
+            s.villages[v].realm = PLAYER;
+            s.villages[v].hearts = [30.0, hearts, 0.0, 0.0, 0.0];
+            (s, home, v)
+        };
+        // Left alone with a grudge. The chance is there every day, so ask many times over.
+        let rose = |hearts: f32, stay: bool| {
+            let (mut s, _, v) = start(hearts);
+            if stay {
+                let c = s.villages[v].c;
+                s.hosts[0].pos = c;
+                s.hosts[0].path.clear();
+            }
+            (0..60).any(|_| {
+                s.villages[v].hearts[1] = hearts;
+                s.loyalty_day(v);
+                s.villages[v].realm == 0
+            })
+        };
+        assert!(rose(18.0, false) && !rose(18.0, true) && !rose(45.0, false));
+        // A captain who stays brings them round, and the last village never leaves.
+        let (mut s, home, v) = start(18.0);
+        s.hosts[0].pos = s.villages[v].c;
+        s.hosts[0].path.clear();
+        let days = (1..60).find(|_| {
+            s.loyalty_day(v);
+            s.loyal(v)
+        });
+        assert!(days.is_some_and(|d| d > 4));
+        s.villages[v].realm = 0;
+        s.villages[home].hearts[1] = 5.0;
+        s.hosts[0].pos = s.villages[v].c;
+        (0..60).for_each(|_| s.loyalty_day(home));
+        assert!(s.villages[home].realm == PLAYER);
+        // No followers and no new captains from people who are not loyal yet.
+        let h = s.hosts[0].id;
+        s.villages[home].hearts[1] = 40.0;
+        let (c, had) = (s.villages[home].c, s.hosts[0].size());
+        s.hosts[0].pos = c;
+        s.order(h, Order::Village(home as u16, Deed::Muster));
+        run(&mut s, 3);
+        assert!(s.host(h).unwrap().size() <= had);
+        assert!(s.host(h).unwrap().note.contains("would follow you yet"), "{}", s.host(h).unwrap().note);
+    }
+
+    #[test]
+    fn village_names_can_be_clicked() {
+        let mut g = Game::new(Sim::new(7, Rivals::None));
+        g.names = vec![(vec2(100.0, 50.0), vec2(220.0, 80.0), 4)];
+        assert!(g.pick(vec2(150.0, 60.0)) == Sel::Village(4) && g.name_at(vec2(150.0, 90.0)).is_none());
+        // With the right button it asks what the captain should do there.
+        g.active = Some(g.sim.hosts[0].id);
+        g.right_click(vec2(150.0, 60.0));
+        assert!(g.ask.is_some_and(|a| a.0 == 4));
+    }
+
+    #[test]
+    fn lords_join_forces_and_spare_the_last_village() {
+        // The player looks on in a land that is all divided, and keeps a village whatever happens.
+        let mut s = Sim::new(7, Rivals::Contested);
+        for v in (0..s.villages.len()).filter(|&v| s.villages[v].realm == 0).collect::<Vec<_>>() {
+            // Each to the lord who lives nearest.
+            let near = (0..s.villages.len()).filter(|&o| s.villages[o].realm > 1 && s.villages[o].hearts[0] <= 10.0).min_by(|&a, &b| (s.villages[a].c - s.villages[v].c).length().total_cmp(&(s.villages[b].c - s.villages[v].c).length())).unwrap();
+            let r = s.villages[near].realm;
+            s.villages[v].realm = r;
+            s.villages[v].hearts = [12.0; REALMS];
+            s.villages[v].hearts[r as usize] = 75.0;
+        }
         let (mut together, mut started) = (0, 0);
         for _ in 0..12 * 240 {
             run(&mut s, 1);
@@ -1035,7 +1124,7 @@ mod tests {
         }
         println!("up to {together} hosts together, land {:?}", (0..5).map(|r| s.holdings(r)).collect::<Vec<_>>());
         assert!(started > 0 && together >= 2);
-        assert!(s.holdings(0) * 2 <= free && (2..5).all(|r| s.holdings(r) <= 11));
+        assert!((2..5).all(|r| s.holdings(r) >= 1));
         // Plans are not saved, but soon made again.
         let mut b = decode(&encode(&s).unwrap()).unwrap();
         assert!(b.lords.is_empty());
@@ -1149,11 +1238,13 @@ mod tests {
         let h = s.hosts[0].id;
         s.order(h, Order::Village(to, Deed::WinOver));
         let mut t = 0;
-        while s.villages[to as usize].realm != PLAYER && t < 20 * 60 * 10 {
+        while s.villages[to as usize].realm != PLAYER && t < 20 * 240 * 4 {
             s.tick();
             t += 1;
         }
-        assert_eq!(s.villages[to as usize].realm, PLAYER, "not won after ten minutes");
+        assert_eq!(s.villages[to as usize].realm, PLAYER, "not won after four days");
+        // It takes days, not minutes, and they still need time before anybody follows the captain.
+        assert!(t > 20 * 240 * 3 / 2 && !s.loyal(to as usize));
         println!("won after {:.0} seconds", t as f32 * DT);
     }
 

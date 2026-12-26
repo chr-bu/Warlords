@@ -211,6 +211,7 @@ impl Sim {
                 self.tell(What::Feast, c, None, PLAYER, format!("{vn} will light the fire for {n} this evening."));
             }
         }
+        self.loyalty_day(v);
         self.lord_plans(v);
         let winter = self.season() == Season::Winter;
         let vil = &mut self.villages[v];
@@ -226,7 +227,7 @@ impl Sim {
         for r in 0..REALMS {
             let h = &mut vil.hearts[r];
             if r as u8 == vil.realm {
-                let lift = if *h < 75.0 || content < 0.0 { content * 2.0 } else { 0.0 };
+                let lift = if *h < 75.0 || content < 0.0 { content * 3.0 } else { 0.0 };
                 *h = (*h + lift).clamp(0.0, 100.0);
             } else {
                 *h = (*h - 0.8).max(0.0);

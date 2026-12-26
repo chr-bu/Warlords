@@ -86,7 +86,8 @@ impl Host {
                     return format!("Marching to {n}.");
                 }
                 match d {
-                    Deed::WinOver => format!("Winning over {n}."),
+                    Deed::WinOver if self.posture == Posture::Fierce => format!("Taking {n}."),
+                    Deed::WinOver => format!("Winning over {n}: {:.0} % of the way.", s.courtship(v as usize, self.realm) * 100.0),
                     _ => format!("At {n}."),
                 }
             }
@@ -109,7 +110,7 @@ impl Sim {
         self.villages.iter().filter(|v| v.realm == realm).count()
     }
     pub fn captain_limit(&self, realm: u8) -> usize {
-        (1 + self.holdings(realm) / 2).min(6)
+        (1 + (0..self.villages.len()).filter(|&v| self.villages[v].realm == realm && self.loyal(v)).count() / 2).min(6)
     }
     pub fn captains(&self, realm: u8) -> usize {
         self.hosts.iter().filter(|h| h.realm == realm && h.militia.is_none()).count()
@@ -401,7 +402,7 @@ impl Sim {
         let Some(hi) = self.hosts.iter().position(|h| h.id == id) else { return };
         // Captain moves along the path, dropping a trail for the column.
         let lead = self.hosts[hi].captain;
-        let mut pace = 2.5 * self.pace(lead);
+        let mut pace = 2.5 * self.pace(lead) * if self.season() == Season::Winter { 0.8 } else { 1.0 };
         let mut walked = 0.0;
         {
             let h = &self.hosts[hi];
@@ -560,7 +561,9 @@ impl Sim {
                     Deed::WinOver if !own => return, // handled every second
                     Deed::Muster => {
                         let able = self.villages[v].folk.iter().filter(|&&p| (16.0..56.0).contains(&self.p(p).age(self.day)) && self.p(p).host.is_none()).count();
-                        if !friendly && posture == Posture::Gentle {
+                        if own && !self.loyal(v) {
+                            self.note(id, format!("Nobody in {vn} would follow you yet. They need time, and a captain who stays."));
+                        } else if !friendly && posture == Posture::Gentle {
                             self.note(id, format!("Nobody in {vn} would leave home for a stranger."));
                         } else {
                             let ask = (able as f32 * [0.14, 0.27, 0.45][k]).ceil() as usize;
@@ -588,7 +591,7 @@ impl Sim {
                         let g = (have - size * 1.5).max(0.0);
                         self.host_mut(id).unwrap().food -= g;
                         self.villages[v].food += g;
-                        let w = (g / self.villages[v].folk.len().max(1) as f32 * 32.0).min(35.0);
+                        let w = (g / self.villages[v].folk.len().max(1) as f32 * 12.0).min(12.0);
                         let h = &mut self.villages[v].hearts[realm as usize];
                         *h = (*h + w).min(100.0);
                         self.note(id, if g < 1.0 { "Nothing to spare for a gift.".into() } else { format!("{vn} was glad of {g:.0} food.") });
@@ -664,7 +667,12 @@ impl Sim {
         let vil = &mut self.villages[v];
         vil.realm = realm;
         vil.hearts[old as usize] *= 0.4;
-        vil.hearts[realm as usize] = vil.hearts[realm as usize].max(62.0);
+        // How it was won is not forgotten.
+        let joined = how == "gladly joined";
+        vil.hearts[realm as usize] = if joined { 45.0 } else if how == "yielded to" { 36.0 } else { 18.0 };
+        for h in vil.hearts.iter_mut().enumerate().filter(|h| h.0 != realm as usize) {
+            *h.1 = h.1.min(40.0);
+        }
         let (n, c) = (vil.name.clone(), vil.c);
         let folk = vil.folk.clone();
         let day = self.day;
@@ -677,6 +685,9 @@ impl Sim {
         // If either side is the player, they will want to know.
         let tell_to = if old == PLAYER { PLAYER } else { realm };
         self.tell(What::Rule, c, Some(by), tell_to, format!("{n} {how} {who}."));
+        if realm == PLAYER && !joined {
+            self.tell(What::Rule, c, Some(by), PLAYER, format!("The people of {n} are sullen. They may rise if no captain stays with them."));
+        }
         self.buildings_dirty = true;
     }
 
@@ -687,15 +698,18 @@ impl Sim {
         let militia = h.militia;
         let marching = !h.path.is_empty();
         let near = self.villages.iter().position(|v| (v.c - pos).length() < 24.0);
+        let winter = self.season() == Season::Winter;
         // Meals.
         if militia.is_none() {
             let eat = size * 0.8 / DAY * if marching { 1.0 - 0.3 * self.knack(cap, Knack::March) } else { 1.0 };
-            let own = near.filter(|&v| self.villages[v].realm == realm);
+            // A gentle guest who lends a hand is fed as well.
+            let guest = posture == Posture::Gentle && !marching && matches!(order, Order::Village(_, Deed::WinOver));
+            let own = near.filter(|&v| self.villages[v].realm == realm || (guest && self.villages[v].food > self.villages[v].folk.len() as f32 * 2.0));
             if let Some(v) = own.filter(|&v| self.villages[v].food > 10.0) {
                 self.villages[v].food -= eat;
             } else {
                 let hm = self.host_mut(id).unwrap();
-                hm.food = (hm.food - eat).max(0.0);
+                hm.food = (hm.food - eat * if winter { 1.6 } else { 1.0 }).max(0.0);
                 if hm.food <= 0.0 && self.rng.chance(0.02) {
                     if let Some(&m) = self.host(id).unwrap().members.last() {
                         self.leave_host(m);
@@ -709,7 +723,7 @@ impl Sim {
         if let Some(v) = near.filter(|&v| militia.is_none() && !marching && self.villages[v].realm == realm) {
             self.arm(id, v);
             if self.building_site(v) {
-                self.learn(cap, Knack::Works, 0.00025);
+                self.learn(cap, Knack::Works, 0.00015);
             }
         } else {
             self.tell_arms(id);
@@ -725,20 +739,20 @@ impl Sim {
             let (guard, might) = (self.guard_might(v), self.pressing(v, realm).max(might));
             let speech = 1.0 + 0.6 * self.knack(cap, Knack::Speech);
             if posture == Posture::Gentle || (posture == Posture::Firm && might > guard) {
-                self.learn(cap, Knack::Speech, 0.0006);
+                self.learn(cap, Knack::Speech, 0.00012);
             }
             let vil = &mut self.villages[v];
             let own = vil.realm as usize;
             match posture {
                 Posture::Gentle => {
-                    let k = (0.42 + (size / 40.0).min(0.3)) * speech;
+                    let k = (0.42 + (size / 40.0).min(0.3)) * speech * loyal::PATIENCE;
                     vil.hearts[realm as usize] += k;
                     vil.hearts[own] = (vil.hearts[own] - k * 0.45).max(0.0);
                 }
                 Posture::Firm => {
                     if might > guard {
-                        vil.hearts[realm as usize] += speech;
-                        vil.hearts[own] = (vil.hearts[own] - 1.5 * speech).max(0.0);
+                        vil.hearts[realm as usize] += speech * loyal::PATIENCE;
+                        vil.hearts[own] = (vil.hearts[own] - 1.5 * speech * loyal::PATIENCE).max(0.0);
                     } else {
                         let n = vil.name.clone();
                         self.host_mut(id).unwrap().order = Order::Hold;
@@ -1032,7 +1046,6 @@ impl Sim {
         }
         if let Some(v) = lost_v {
             self.change_hands(v as usize, realm, cap, "was taken by");
-            self.sour(v as usize, realm, 8.0);
         }
         if mine.is_some() {
             self.disband(id);
