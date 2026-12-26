@@ -180,7 +180,7 @@ impl Sim {
         let best = ids.into_iter().filter(|&i| {
             let p = self.p(i);
             let a = p.age(day);
-            p.host.is_none() && (20.0..52.0).contains(&a) && p.health > 70.0 && !self.waits(i)
+            p.host.is_none() && (20.0..52.0).contains(&a) && p.health > 70.0 && !self.waits(i) && self.spy(i).is_none()
         }).max_by(|&a, &b| {
             let f = |i: Pid| {
                 let p = self.p(i);
@@ -192,7 +192,7 @@ impl Sim {
         self.pm(best).captain = true;
         let (n, vn, at) = (self.p(best).full(), self.villages[v].name.clone(), self.p(best).pos);
         self.pm(best).remember(day, "Was named a captain.");
-        self.tell(What::Rule, at, Some(best), realm, format!("{n} of {vn} is now a captain."));
+        self.tell_host(at, Some(best), realm, format!("{n} of {vn} is now a captain."));
         self.host_mut(h).unwrap().food = 12.0;
         Some(h)
     }
@@ -203,7 +203,7 @@ impl Sim {
         let mut c: Vec<(f32, Pid)> = self.villages[v].folk.iter().filter_map(|&i| {
             let p = self.p(i);
             let a = p.age(day);
-            if p.host.is_some() || !(16.0..56.0).contains(&a) || p.health < 70.0 || p.job == Job::Keeper || self.waits(i) {
+            if p.host.is_some() || !(16.0..56.0).contains(&a) || p.health < 70.0 || p.job == Job::Keeper || self.waits(i) || self.spy(i).is_some() {
                 return None;
             }
             let kids = p.children.iter().filter(|&&c| self.p(c).age(day) < 12.0).count() as f32;
@@ -247,7 +247,7 @@ impl Sim {
                     let day = self.day;
                     self.pm(n).captain = true;
                     self.pm(n).remember(day, "Took up the captain's banner.");
-                    self.tell(What::Rule, at, Some(n), realm, format!("{name} takes up the captain's banner."));
+                    self.tell_host(at, Some(n), realm, format!("{name} takes up the captain's banner."));
                 }
                 _ => self.disband(h),
             }
@@ -611,7 +611,7 @@ impl Sim {
                         let f = self.host(id).unwrap().food;
                         self.villages[v].food += f;
                         let (n, at) = (self.p(cap).full(), self.villages[v].c);
-                        self.tell(What::Rule, at, Some(cap), realm, format!("{n}'s followers have gone home to their families."));
+                        self.tell_host(at, Some(cap), realm, format!("{n}'s followers have gone home to their families."));
                         self.disband(id);
                         return;
                     }
@@ -630,7 +630,7 @@ impl Sim {
         }
     }
 
-    fn note(&mut self, id: u32, s: String) {
+    pub(super) fn note(&mut self, id: u32, s: String) {
         if let Some(h) = self.host_mut(id) {
             h.note = s;
         }

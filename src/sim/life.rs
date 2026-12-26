@@ -133,6 +133,8 @@ impl Sim {
             self.set_job(id, Job::Elder);
         }
         self.enrol(id, how);
+        self.watch.spies.retain(|s| s.id != id);
+        self.watch.veterans.remove(&id);
         let home = self.p(id).home as usize;
         self.buildings[home].folk.retain(|&x| x != id);
         self.villages[v].folk.retain(|&x| x != id);
@@ -166,6 +168,7 @@ impl Sim {
             }
         }
         self.wild_day();
+        self.watch_day();
         self.dawn = 1;
     }
 

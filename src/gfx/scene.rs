@@ -758,7 +758,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             puffs.push([q.x, q.y, q.z, 5.0, 1.0, p.x * 0.7, 1.0, *age]);
         }
     }
-    for q in &s.craft.shots {
+    for q in s.craft.shots.iter().filter(|q| s.in_sight(q.from) || s.in_sight(q.to)) {
         let m = q.kind.spec();
         let d = q.to - q.from;
         let k = ((q.t + x.alpha * DT) * m.speed / d.length().max(0.1)).min(1.0);
@@ -816,9 +816,10 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
 
     // ------------------------------------------------ people
     d.walk.resize(s.people.len(), 0.0);
+    let unseen = s.unseen();
     for &id in &s.live {
         let p = s.p(id);
-        if p.inside {
+        if p.inside || p.host.is_some_and(|h| unseen.contains(&h)) {
             continue;
         }
         let pos = p.prev.lerp(p.pos, x.alpha);
@@ -871,7 +872,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
                 Kind::Talk if p.task.r > 0 => 9,
                 Kind::Tale if p.task.r == 1 => 9,
                 Kind::Tale | Kind::Sit => 5,
-                Kind::Trade | Kind::Keep => 9,
+                Kind::Trade | Kind::Keep | Kind::Spy => 9,
                 Kind::March if host.is_some_and(|h| h.facing.is_some()) => 1,
                 Kind::March if host.is_some_and(|h| h.path.is_empty()) => if id % 3 == 0 { 9 } else { 5 },
                 Kind::Play => 7,
@@ -992,7 +993,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
     // Camps of halted hosts away from any village.
     for h in &s.hosts {
         let p = ground(h.pos);
-        if !h.path.is_empty() || h.fighting || h.halted < 3.0 || s.villages.iter().any(|v| (v.c - h.pos).length() < 16.0) || !sees(p, 10.0) {
+        if unseen.contains(&h.id) || !h.path.is_empty() || h.fighting || h.halted < 3.0 || s.villages.iter().any(|v| (v.c - h.pos).length() < 16.0) || !sees(p, 10.0) {
             continue;
         }
         b[M::Bonfire as usize].push(plain(p, 0.0, Vec3::splat(0.6), 41));

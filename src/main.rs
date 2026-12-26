@@ -105,6 +105,18 @@ fn shots(seed: u32) {
         if p[5] == "trade" {
             g.sel = game::Sel::Trade;
         }
+        if p[5] == "spy" {
+            // A spy in the Red Thane's village, with a host there to report on.
+            let at = |g: &game::Game, r: u8| g.sim.villages.iter().position(|v| v.realm == r).unwrap();
+            let (home, v) = (at(&g, sim::PLAYER), at(&g, 2));
+            g.sim.villages[home].wares = 90.0;
+            let id = g.sim.send_spy(v).unwrap();
+            while g.sim.spy(id).is_some_and(|s| !s.there) {
+                g.sim.tick();
+            }
+            g.goal.at = g.sim.villages[v].c;
+            g.sel = game::Sel::Person(id);
+        }
         if p[5] == "wildlife" {
             g.sel = game::Sel::Wildlife;
         }

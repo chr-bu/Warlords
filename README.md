@@ -45,6 +45,10 @@ There is no hurry: a land takes several years. A gentle captain wins a village i
 
 Trade runs by itself. Every village makes something its surroundings are good for, and prices rise where a thing is scarce and fall where there is plenty. In the morning traders load a cart for wherever it pays best, sell there, and bring something back. Villages loyal to the same lord prefer each other. Nobody sells the last of what they need. Click a trader to see what is on the cart, or press T for the whole land.
 
+## What you can see
+
+With *Rivals*, the hosts of the other lords are only in view in your own land, near your own hosts, and where you have a spy. Send a spy from the panel of a village that is not yours, for 40 wares from a loyal village. In the spy's own panel you can have them join a host they have found, or call them home. The other lords are not hampered by the fog, and it lifts when there is peace.
+
 ## Sailing on
 
 When two villages in three look to you, you can sail for another island or stay in peace. Your captains come along with their families and everything they have learned. One of them leads the landing, and the others wait in the retinue until you call on them. Those who are 55 or older settle down where they are. On each new island the other lords are a little further ahead. The land you left is kept as `land.previous` beside the save, until the next voyage.
@@ -90,6 +94,7 @@ Send a captain to one of your own villages and choose *Put the smithy to work*. 
 - `src/sim/lords.rs`: what the other lords want in a contested land, and how they go about it
 - `src/sim/captain.rs`: what captains learn and what it is worth. A new skill is a row in `Knack::spec`
 - `src/sim/market.rs`: what villages make, prices, and where traders go. A new kind of goods is a row in `Good::spec`
+- `src/sim/watch.rs`: the fog of war and spies
 - `src/sim/voyage.rs`: the retinue, sailing on to a new island, peace and the roll of honour
 - `src/sim/craft.rs`: ploughs, bows and swords, iron mines, missiles, walls and sieges. A new weapon is a row in `Make::spec`, a new missile a row in `Missile::spec`
 - `src/gfx/`: models, shaders and the renderer

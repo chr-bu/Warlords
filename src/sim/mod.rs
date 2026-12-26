@@ -10,6 +10,7 @@ pub mod names;
 pub mod people;
 pub mod setup;
 pub mod voyage;
+pub mod watch;
 pub mod wild;
 
 use crate::util::*;
@@ -69,7 +70,7 @@ impl Trait {
 pub enum Kind {
     Idle, Sleep, Eat, Rest, Sow, Tend, Harvest, Haul, Chop, Fish, Boat, Herd, Hunt, Smith, Mill, Build, Mend,
     Trade, TradeHome, Keep, Herbs, Talk, Stroll, Sit, Play, Tale, Visit, Feast, Mourn, March, Fight, Limp, Move,
-    Fetch, Watch, Feed, Angle, Dig, Quarry, Raise, Guard, // new kinds go last, so that older saves still load
+    Fetch, Watch, Feed, Angle, Dig, Quarry, Raise, Guard, Spy, // new kinds go last, so that older saves still load
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -265,6 +266,7 @@ pub use craft::{Craft, Make, Missile, Part};
 pub use hosts::{Deed, Host, Order, Posture};
 pub use market::{Good, Market};
 pub use voyage::{End, Saga};
+pub use watch::{Post, Watch};
 pub use wild::{Act, Animal, Sp, Wild};
 
 #[derive(Serialize, Deserialize)]
@@ -297,6 +299,8 @@ pub struct Sim {
     pub saga: Saga,
     /// Trade came right after it: anything new goes after this.
     pub market: Market,
+    /// Spies, and where hosts were seen last. Saves from before the fog have none.
+    pub watch: Watch,
     #[serde(skip)]
     pub lords: Vec<lords::Lord>,
     #[serde(skip)]
@@ -346,6 +350,10 @@ impl Sim {
         }
     }
     pub fn tell(&mut self, what: What, pos: Vec2, who: Option<Pid>, realm: u8, text: String) {
+        // Nobody hears of a fight among others that none of ours has seen.
+        if what == What::Clash && realm != PLAYER && !self.in_sight(pos) {
+            return;
+        }
         self.events.push_back(Event { day: self.day, what, text, pos, who, realm });
         if self.events.len() > 400 {
             self.events.pop_front();
@@ -395,6 +403,7 @@ impl Sim {
         self.tick_lords();
         self.tick_hosts();
         self.tick_craft();
+        self.tick_watch();
         if self.day as u32 != before {
             self.new_day();
         }

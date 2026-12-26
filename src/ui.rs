@@ -200,6 +200,15 @@ fn retinue(ui: &mut egui::Ui, g: &mut Game, next: &mut Option<Sel>) {
             }
             ui.label(RichText::new("Call them from a village that is loyal to you.").small().color(DIM));
         }
+        if !s.watch.spies.is_empty() {
+            head(ui, "Spies");
+            for x in &s.watch.spies {
+                if link(ui, s.p(x.id).full()) {
+                    *next = Some(Sel::Person(x.id));
+                }
+                ui.label(RichText::new(s.doing(x.id)).small());
+            }
+        }
         if !s.saga.roll.is_empty() {
             head(ui, "Roll of honour");
             for l in s.saga.roll.iter().rev() {
@@ -294,12 +303,18 @@ fn labels(ctx: &egui::Context, g: &mut Game) {
             }
         }
     }
+    let unseen = g.sim.unseen();
     for h in &g.sim.hosts {
-        if h.militia.is_some() || (h.realm != PLAYER && g.cam.dist > 380.0) {
+        if h.militia.is_some() || unseen.contains(&h.id) || (h.realm != PLAYER && g.cam.dist > 380.0) {
             continue;
         }
         if let Some(q) = g.project(g.on_ground(g.sim.p(h.captain).pos) + glam::Vec3::Y * 4.4) {
             tag(pt(ctx, q), &format!("{} · {}", g.sim.p(h.captain).name, h.size()), 16.0, h.realm, 1.0, false);
+        }
+    }
+    for s in &g.sim.watch.spies {
+        if let Some(q) = g.project(g.on_ground(g.sim.p(s.id).pos) + glam::Vec3::Y * 3.2) {
+            tag(pt(ctx, q), &format!("{}, your spy", g.sim.p(s.id).name), 14.0, PLAYER, 0.9, false);
         }
     }
     g.names = names;
@@ -415,6 +430,7 @@ fn card(ctx: &egui::Context, g: &mut Game) {
         let was = g.follow;
         g.sel = n;
         match n {
+            Sel::Person(p) if g.sim.out_of_sight(p) => g.follow = false,
             Sel::Person(p) => {
                 g.goal.at = g.sim.p(p).pos;
                 g.follow = was && g.sim.p(p).dead.is_none();
@@ -431,6 +447,39 @@ fn card(ctx: &egui::Context, g: &mut Game) {
             _ => {}
         }
     }
+}
+
+/// What one of our spies has to tell, and where they could go from here.
+fn spy_orders(ui: &mut egui::Ui, s: &Sim, id: Pid, next: &mut Option<Sel>) -> Option<Post> {
+    let spy = s.spy(id)?;
+    let mut post = None;
+    ui.add_space(4.0);
+    ui.label(RichText::new("Your spy").color(GOLD));
+    bar(ui, "Cunning", spy.craft * 100.0, Color32::from_rgb(120, 130, 170));
+    let l = s.within_reach(id);
+    if spy.there && l.is_empty() {
+        ui.label("No hosts about.");
+    }
+    for h in l.into_iter().filter_map(|h| s.host(h)).filter(|_| spy.there) {
+        let n = &s.p(h.captain).name;
+        ui.horizontal(|ui| {
+            if link(ui, format!("{n}'s host")) {
+                *next = Some(Sel::Person(h.captain));
+            }
+            ui.label(RichText::new(REALM_NAMES[h.realm as usize]).small().color(realm_col(h.realm).lerp_to_gamma(Color32::WHITE, 0.3)));
+        });
+        ui.label(format!("{}, {:.0} food", arms(s, h), h.food));
+        if spy.post == Post::Host(h.id) {
+            ui.label(h.describe(s));
+        } else if ui.button(format!("Join {n}'s host")).on_hover_text("You will see it wherever it goes, and hear where it is going. The risk of being found out is greater.").clicked() {
+            post = Some(Post::Host(h.id));
+        }
+    }
+    if spy.post != Post::Home && ui.button("Call home").clicked() {
+        post = Some(Post::Home);
+    }
+    ui.separator();
+    post
 }
 
 fn person(ui: &mut egui::Ui, g: &mut Game, id: Pid, next: &mut Option<Sel>) {
@@ -451,9 +500,10 @@ fn person(ui: &mut egui::Ui, g: &mut Game, id: Pid, next: &mut Option<Sel>) {
     ui.label(RichText::new(format!("{t} and {}", p.traits[1].word())).color(DIM));
     ui.add_space(4.0);
     ui.label(s.doing(id));
-    if let Some(m) = s.gear(id).filter(|_| p.dead.is_none()) {
+    if let Some(m) = s.gear(id).filter(|_| p.dead.is_none() && !s.out_of_sight(id)) {
         ui.label(format!("Carries a {}.", m.spec().one));
     }
+    let post = spy_orders(ui, s, id, next);
     if p.dead.is_none() {
         ui.label(RichText::new(format!("“{}”", s.thought(id))).italics().color(Color32::from_rgb(214, 204, 178)));
         ui.add_space(4.0);
@@ -521,6 +571,9 @@ fn person(ui: &mut egui::Ui, g: &mut Game, id: Pid, next: &mut Option<Sel>) {
                 g.give(a, Order::Attack(f));
             }
         }
+    }
+    if let Some(p) = post {
+        g.sim.post_spy(id, p);
     }
 }
 
@@ -639,6 +692,31 @@ fn village(ui: &mut egui::Ui, g: &mut Game, v: usize, next: &mut Option<Sel>) {
         }
     });
     let ours = vil.realm == PLAYER;
+    let mut send = false;
+    if !ours && s.foggy() {
+        let from = s.spymaster(v);
+        let r = ui.add_enabled(from.is_ok(), egui::Button::new(format!("Send a spy ({:.0} wares)", crate::sim::watch::FEE)));
+        send = match from {
+            Ok(f) => r.on_hover_text(format!("Somebody from {} walks there dressed as a trader, and tells you of every host in the place. Now and then one is found out.", s.villages[f].name)).clicked(),
+            Err(e) => {
+                r.on_disabled_hover_text(e);
+                false
+            }
+        };
+        for x in s.watch.spies.iter().filter(|x| x.post == Post::Village(v as u16) && x.there) {
+            ui.horizontal(|ui| {
+                if link(ui, s.p(x.id).full()) {
+                    *next = Some(Sel::Person(x.id));
+                }
+                ui.label(RichText::new("is here for you").small().color(DIM));
+            });
+        }
+    }
+    if send {
+        if let Some(id) = g.sim.send_spy(v) {
+            *next = Some(Sel::Person(id));
+        }
+    }
     if stop {
         g.sim.craft.towns[v].order = None;
     }
@@ -995,7 +1073,7 @@ fn ask(ctx: &egui::Context, g: &mut Game) {
     let guard = g.sim.guard_might(v).ceil();
     let shut = g.sim.town(v).shut();
     let (smith, short) = (Make::suited(posture).spec(), g.sim.town(v).iron < Make::suited(posture).spec().iron);
-    let foes: Vec<(u32, String, String)> = g.sim.strangers(v, PLAYER).iter().map(|f| (f.id, g.sim.p(f.captain).name.clone(), arms(&g.sim, f))).collect();
+    let foes: Vec<(u32, String, String)> = g.sim.strangers(v, PLAYER).iter().filter(|f| g.sim.sees_host(f)).map(|f| (f.id, g.sim.p(f.captain).name.clone(), arms(&g.sim, f))).collect();
     let ours = arms(&g.sim, h);
     let mut attack = None;
     let mut pick = None;
@@ -1096,6 +1174,7 @@ fn chronicle(ctx: &egui::Context, g: &mut Game) {
         });
     });
     if let Some((p, w)) = go {
+        // The place where it happened, which says nothing about where they are now.
         g.look_at(p, 45.0);
         if let Some(w) = w {
             g.sel = Sel::Person(w);
@@ -1178,6 +1257,19 @@ fn minimap(ctx: &egui::Context, g: &mut Game) {
             p.image(tex, r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             let at = |w: V2| r.min + vec2(w.x, w.y) / 1024.0 * r.width();
             let chosen = g.active.and_then(|a| g.sim.host(a));
+            if g.sim.foggy() {
+                // Duller where nobody of ours can see.
+                const Q: usize = 50;
+                let k = r.width() / Q as f32;
+                let mut m = egui::Mesh::default();
+                for i in 0..Q * Q {
+                    let c = vec2((i % Q) as f32, (i / Q) as f32);
+                    if !g.sim.in_sight((V2::new(c.x, c.y) + 0.5) * (1024.0 / Q as f32)) {
+                        m.add_colored_rect(Rect::from_min_size(r.min + c * k, Vec2::splat(k)), Color32::from_black_alpha(95));
+                    }
+                }
+                p.add(egui::Shape::mesh(m));
+            }
             if let Some(h) = chosen {
                 // Swells and fades about every three seconds.
                 let k = 0.5 + 0.5 * (ui.input(|i| i.time) * 2.1).sin() as f32;
@@ -1187,7 +1279,15 @@ fn minimap(ctx: &egui::Context, g: &mut Game) {
                 p.rect(Rect::from_center_size(at(v.c), Vec2::splat(9.0)), 2.0, realm_col(v.realm), Stroke::new(1.5_f32, Color32::from_rgb(30, 24, 18)), StrokeKind::Outside);
             }
             // The chosen captain goes last, on top of any others in the same place.
-            let others = g.sim.hosts.iter().filter(|h| h.militia.is_none() && Some(h.id) != g.active);
+            let unseen = g.sim.unseen();
+            for q in g.sim.watch.seen.iter().filter(|q| unseen.contains(&q.host)) {
+                // Seen here a while ago.
+                p.circle(at(q.pos), 3.5, realm_col(q.realm).gamma_multiply(0.35), Stroke::new(1.0_f32, Color32::WHITE.gamma_multiply(0.7 * (1.0 - (g.sim.day - q.day)).clamp(0.2, 1.0))));
+            }
+            for x in &g.sim.watch.spies {
+                p.circle(at(g.sim.p(x.id).pos), 2.8, Color32::from_rgb(20, 20, 26), Stroke::new(1.5_f32, realm_col(PLAYER).lerp_to_gamma(Color32::WHITE, 0.5)));
+            }
+            let others = g.sim.hosts.iter().filter(|h| h.militia.is_none() && Some(h.id) != g.active && !unseen.contains(&h.id));
             for h in others.chain(chosen) {
                 p.circle(at(h.pos), 4.0, realm_col(h.realm), Stroke::new(1.5_f32, Color32::WHITE));
             }
@@ -1268,7 +1368,7 @@ fn help(ctx: &egui::Context, g: &mut Game) {
 const RIVALS: [(Rivals, &str, &str); 3] = [
     (Rivals::None, "Alone", "No other lords. Every village is free to choose you."),
     (Rivals::Neighbourly, "Neighbours", "Three other lords, who only court free villages."),
-    (Rivals::Contested, "Rivals", "Three other lords with plans of their own. They join forces, march on your villages and come to the aid of theirs."),
+    (Rivals::Contested, "Rivals", "Three other lords with plans of their own. They join forces, march on your villages and come to the aid of theirs. You only see their hosts near your own people."),
 ];
 fn rivals(ui: &mut egui::Ui, g: &mut Game) {
     for (r, n, t) in RIVALS {

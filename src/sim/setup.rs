@@ -34,6 +34,7 @@ impl Sim {
             skills: Default::default(),
             saga: Default::default(),
             market: Default::default(),
+            watch: Default::default(),
             lords: vec![],
             search: Search::default(),
             crowd: vec![],

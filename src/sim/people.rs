@@ -143,6 +143,7 @@ impl Sim {
             if p.carry != Item::None { sp *= 0.8 }
             if p.task.kind == Kind::Limp { sp *= 0.5 }
             if p.task.kind == Kind::Stroll { sp *= 0.6 }
+            if p.task.kind == Kind::Spy { sp *= 1.45 }
             if self.wet > 0.5 && !p.afloat { sp *= 1.15 }
             sp *= 1.0 - world.slope(p.pos).min(0.8) * 0.45 + world.wear_at(p.pos) * 0.12;
             let s = sp * DT;
@@ -506,6 +507,10 @@ impl Sim {
             self.pm(id).task = Task { kind: Kind::March, doing: true, t: 1.0, r: 0 };
             return;
         }
+        if !self.watch.spies.is_empty() && self.spy(id).is_some() {
+            return self.spy_step(id);
+        }
+        let p = self.p(id);
         let v = p.village as usize;
         let age = p.age(day);
         let habit = (id % 17) as f32 / 17.0;
@@ -901,9 +906,13 @@ impl Sim {
         let r = p.task.r;
         let nm = |i: u32| self.people.get(i as usize).map(|p| p.name.clone()).unwrap_or_default();
         if let Some(h) = p.host.and_then(|h| self.host(h)) {
+            if !self.sees_host(h) {
+                return "Away with a captain. Nobody here knows where.".into();
+            }
             let cap = self.p(h.captain).name.clone();
             return match (p.captain, h.fighting) {
                 (true, true) => "Leading a skirmish.".into(),
+                (true, _) if !self.overheard(h.id) => if h.siege { "Breaking down the gates." } else if h.path.is_empty() { "Resting with the host." } else { "On the march, but who knows where to." }.into(),
                 (true, _) => h.describe(self),
                 (_, true) => format!("Fighting beside {cap}."),
                 _ if h.path.is_empty() => format!("Resting in {cap}'s camp."),
@@ -911,6 +920,7 @@ impl Sim {
             };
         }
         match (p.task.kind, going) {
+            (Kind::Spy, _) => self.spying(id),
             (Kind::Sleep, true) => "Heading home to bed.".into(),
             (Kind::Sleep, _) => "Asleep.".into(),
             (Kind::Eat, true) => "Going home for a meal.".into(),
