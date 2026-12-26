@@ -89,4 +89,41 @@ impl Sim {
     pub(super) fn marks(&self, h: &Host) -> Vec<Pid> {
         h.members.iter().copied().chain(Some(h.captain).filter(|_| !self.shielded(h))).collect()
     }
+
+    /// What somebody is renowned for: "fighter and pathfinder".
+    pub fn renown(&self, id: Pid) -> Option<String> {
+        let l: Vec<&str> = Knack::ALL.into_iter().filter(|&k| rank(self.knack(id, k)) == RANKS.len()).map(|k| k.spec().who).collect();
+        match l.split_last() {
+            None => None,
+            Some((last, [])) => Some(last.to_string()),
+            Some((last, rest)) => Some(format!("{} and {last}", rest.join(", "))),
+        }
+    }
+    /// A renowned captain has fallen: the people at home set up a stone, near the green if there is room.
+    pub(super) fn honour(&mut self, id: Pid, realm: u8) {
+        let Some(what) = self.renown(id) else { return };
+        let v = self.p(id).village as usize;
+        let half = BKind::Monument.half();
+        let Some((p, d)) = self.plot(v, half, 9.5, 20.0, 2.5, true).or_else(|| self.plot(v, half, 18.0, 45.0, 3.5, true)) else { return };
+        let b = self.put(v, BKind::Monument, p, d, 0.02);
+        self.buildings[b as usize].folk = vec![id];
+        let (n, vn) = (self.p(id).full(), self.villages[v].name.clone());
+        let to = if realm == PLAYER { PLAYER } else { self.villages[v].realm };
+        self.tell(What::Work, p, Some(id), to, format!("{vn} mourns {n}, the renowned {what}, and will raise a monument."));
+    }
+    pub(super) fn unveil(&mut self, b: u32) {
+        let (v, p) = (self.buildings[b as usize].village as usize, self.buildings[b as usize].p);
+        let Some(&id) = self.buildings[b as usize].folk.first() else { return };
+        let (n, vn, realm, day) = (self.p(id).full(), self.villages[v].name.clone(), self.villages[v].realm, self.day);
+        let q = self.p(id);
+        let kin: Vec<Pid> = q.children.iter().copied().chain(q.parents.into_iter().flatten()).chain(self.villages[v].folk.iter().copied().filter(|&o| self.p(o).bonds.iter().any(|b| b.0 == id && b.1 > 18.0))).collect();
+        for k in kin {
+            if self.p(k).dead.is_none() && self.p(k).log.last().is_none_or(|l| !l.1.starts_with("Saw the monument")) {
+                let k = self.pm(k);
+                k.mood = (k.mood + 12.0).min(100.0);
+                k.remember(day, format!("Saw the monument to {n} finished."));
+            }
+        }
+        self.tell(What::Work, p, Some(id), realm, format!("The monument to {n} stands in {vn}."));
+    }
 }

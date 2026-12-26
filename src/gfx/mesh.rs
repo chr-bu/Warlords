@@ -62,7 +62,7 @@ models!(
     Grave, Fence, Tent, Bench, Crop, Stook, Rock, Pole,
     OakTiny, BirchTiny, Bush,
     Hind, Boar, Fox, Wolf, Bear, Hare, Hen, Duck, Heron, Eagle, Gull, Fish, Seal, Dolphin, Whale, Arrow,
-    Sword, Pick, Plough, Rack, RackBow, RackSword, Mine, Rubble, Wall, Pier, Tower, Gate, Leaf
+    Sword, Pick, Plough, Rack, RackBow, RackSword, Mine, Rubble, Wall, Pier, Tower, Gate, Leaf, Monument, Statue
 );
 
 #[derive(Default)]
@@ -1038,6 +1038,43 @@ pub fn build(m: M) -> B {
                 b.on(BODY, OWN).tube(vec3(a.cos() * 0.62, 0.0, a.sin() * 0.62), vec3(a.cos() * 0.06, 0.95, a.sin() * 0.06), 0.085, 0.05, 5, [88, 62, 44], [40, 30, 26]);
                 let a = a + 0.39;
                 b.blob(vec3(a.cos() * 0.95, 0.06, a.sin() * 0.95), vec3(0.17, 0.12, 0.15), 0.15, 0, k, shade(STONE, 0.6), STONE);
+            }
+        }
+        M::Monument => {
+            const PALE: C = [186, 182, 170];
+            b.on(BODY, OWN).bx(vec3(0.0, -0.1, 0.0), vec3(1.2, 0.3, 1.2), shade(STONE, 0.92));
+            b.bx(vec3(0.0, 0.33, 0.0), vec3(0.92, 0.15, 0.92), STONE);
+            b.bx(vec3(0.0, 1.05, 0.0), vec3(0.6, 0.6, 0.6), PALE);
+            b.bx(vec3(0.0, 1.7, 0.0), vec3(0.72, 0.09, 0.72), shade(PALE, 0.95));
+            b.bx(vec3(0.0, 1.1, 0.605), vec3(0.4, 0.3, 0.012), [92, 82, 66]);
+            for y in [0.96f32, 1.1, 1.24] {
+                b.bx(vec3(0.0, y, 0.62), vec3(0.3, 0.018, 0.006), [206, 176, 104]);
+            }
+        }
+        M::Statue => {
+            // A captain in stone, hands on a sword that points to the ground. Stands on the monument.
+            const PALE: C = [186, 182, 170];
+            let old = shade(PALE, 0.86);
+            b.on(BODY, OWN);
+            for s in [-1.0f32, 1.0] {
+                b.tube(vec3(s * 0.17, 1.79, 0.0), vec3(s * 0.13, 2.65, 0.0), 0.13, 0.15, 8, old, PALE);
+                b.bx(vec3(s * 0.18, 1.84, 0.07), vec3(0.1, 0.07, 0.19), old);
+                b.tube(vec3(s * 0.36, 3.26, 0.0), vec3(s * 0.38, 2.86, 0.14), 0.1, 0.085, 7, PALE, old);
+                b.tube(vec3(s * 0.38, 2.86, 0.14), vec3(s * 0.05, 2.72, 0.42), 0.085, 0.07, 7, old, PALE);
+                b.blob(vec3(s * 0.33, 3.3, 0.0), vec3(0.15, 0.13, 0.15), 0.0, 1, 3, old, PALE);
+            }
+            b.tube(vec3(0.0, 2.45, 0.0), vec3(0.0, 2.8, 0.0), 0.32, 0.25, 10, old, PALE);
+            b.tube(vec3(0.0, 2.8, 0.0), vec3(0.0, 3.36, 0.0), 0.25, 0.3, 10, PALE, PALE);
+            b.poly(&[vec3(-0.36, 3.36, -0.2), vec3(0.36, 3.36, -0.2), vec3(0.5, 1.95, -0.42), vec3(-0.5, 1.95, -0.42)], old);
+            b.poly(&[vec3(-0.5, 1.95, -0.42), vec3(0.5, 1.95, -0.42), vec3(0.36, 3.36, -0.2), vec3(-0.36, 3.36, -0.2)], old);
+            b.blob(vec3(0.0, 3.62, 0.02), vec3(0.17, 0.21, 0.18), 0.0, 2, 5, old, PALE);
+            b.tube(vec3(0.0, 3.64, 0.0), vec3(0.0, 3.92, 0.0), 0.215, 0.05, 10, old, shade(PALE, 1.05));
+            b.bx(vec3(0.0, 2.24, 0.44), vec3(0.045, 0.46, 0.018), [150, 154, 156]);
+            b.bx(vec3(0.0, 2.68, 0.44), vec3(0.2, 0.03, 0.035), old);
+            b.tube(vec3(0.0, 2.7, 0.44), vec3(0.0, 2.9, 0.44), 0.03, 0.04, 6, old, PALE);
+            // Flowers laid on the step.
+            for (k, (x, z, c)) in [(-0.45f32, 0.76f32, [206u8, 62u8, 56u8]), (-0.2, 0.82, [236, 214, 120]), (0.1, 0.78, [226, 226, 232]), (0.36, 0.82, [120, 128, 214]), (0.58, 0.74, [206, 62, 56])].into_iter().enumerate() {
+                b.blob(vec3(x, 0.52, z), vec3(0.11, 0.07, 0.09), 0.3, 1, k as u32 + 40, [70, 104, 52], c);
             }
         }
         M::Grave => {

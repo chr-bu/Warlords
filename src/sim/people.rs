@@ -445,6 +445,7 @@ impl Sim {
             Kind::Build => {
                 let gain = gain * self.oversight(v);
                 let b = &mut self.buildings[r as usize];
+                let b_kind = b.kind;
                 if b.built < 1.0 {
                     b.built += 0.07 * gain;
                     self.buildings_dirty = true;
@@ -453,6 +454,9 @@ impl Sim {
                         let (p, k) = (b.p, b.kind.title().to_lowercase());
                         let (name, realm) = (self.villages[v].name.clone(), self.villages[v].realm);
                         self.pm(id).remember(day, format!("Finished building a {k}."));
+                        if b_kind == BKind::Monument {
+                            return self.unveil(r);
+                        }
                         self.tell(What::Work, p, Some(id), realm, format!("A new {k} stands in {name}."));
                     }
                 }
@@ -1009,6 +1013,7 @@ impl Sim {
             (Kind::Guard, true) => "Hurrying to the gate.".into(),
             (Kind::Guard, _) => "Keeping watch from the wall.".into(),
             (Kind::Mill, _) => "Grinding flour.".into(),
+            (Kind::Build, _) if self.buildings.get(r as usize).is_some_and(|b| b.kind == BKind::Monument) => "Raising a monument.".into(),
             (Kind::Build, _) => "Raising a new house.".into(),
             (Kind::Mend, _) if p.job == Job::Child => format!("Helping {} at work.", nm(r.saturating_sub(1))),
             (Kind::Mend, _) => "Mending tools and thatch.".into(),

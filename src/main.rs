@@ -111,6 +111,26 @@ fn shots(seed: u32) {
                 g.goal.at = b.door();
                 g.goal.yaw += b.dir.x.atan2(b.dir.y);
             }
+            if n == "monument" || n == "mourning" {
+                // One finished, or one with the builders still at it.
+                let c = g.sim.hosts[0].captain;
+                g.sim.learn(c, sim::Knack::Battle, 0.9);
+                g.sim.learn(c, sim::Knack::March, 0.8);
+                while g.sim.p(c).dead.is_none() {
+                    g.sim.hurt(c, 90.0, true);
+                }
+                let b = g.sim.buildings.iter().position(|b| b.kind == sim::BKind::Monument).unwrap();
+                for _ in 0..20 * 1920 {
+                    let at = g.sim.buildings[b].built;
+                    if at >= 1.0 || (n == "mourning" && at > 0.4) {
+                        break;
+                    }
+                    g.sim.tick();
+                }
+                let b = &g.sim.buildings[b];
+                g.goal.at = b.p;
+                g.goal.yaw += b.dir.x.atan2(b.dir.y);
+            }
             if n == "walls" || n == "siege" || n == "raising" {
                 // A village with walls, or with a host at its gates.
                 g.sim.set_guard(v, true);
@@ -139,7 +159,9 @@ fn shots(seed: u32) {
                 }
             }
             let w = &g.sim.wild;
-            g.sel = if n == "captain" {
+            g.sel = if n == "monument" {
+                game::Sel::House(g.sim.buildings.iter().position(|b| b.kind == sim::BKind::Monument).unwrap() as u32)
+            } else if n == "captain" {
                 g.active.map_or(game::Sel::None, game::Sel::Host)
             } else if n == "standoff" {
                 g.sim.hosts.iter().find(|h| h.facing.is_some()).map_or(game::Sel::None, |h| game::Sel::Host(h.id))
@@ -252,6 +274,7 @@ fn simulate(seed: u32, years: f32) {
     println!("{:.0} ticks/s, worst tick {worst} us; recent events: births {} deaths {} love {} rule {} clash {}", (years * sim::YEAR * sim::DAY / sim::DT) / t.elapsed().as_secs_f32(), n(sim::What::Birth), n(sim::What::Death), n(sim::What::Love), n(sim::What::Rule), n(sim::What::Clash));
     println!("player: won {}, lost a village {lost} times, holds {had}", won_at.map_or("never".into(), |y| format!("after {y:.1} years")));
     println!("captains: {} killed in fights, {} died otherwise, {} hurt and replaced", fell[0], fell[1], fell[2]);
+    println!("monuments: {}", s.buildings.iter().filter(|b| b.kind == sim::BKind::Monument).map(|b| format!("{} in {} ({:.0} %)", s.p(b.folk[0]).full(), s.villages[b.village as usize].name, b.built * 100.0)).collect::<Vec<_>>().join(", "));
     println!("learned: {}", s.hosts.iter().filter(|h| h.militia.is_none()).map(|h| format!("{}:{}", h.realm, sim::Knack::ALL.iter().map(|&k| format!("{:.0}", s.knack(h.captain, k) * 100.0)).collect::<Vec<_>>().join("/"))).collect::<Vec<_>>().join("  "));
     let told = |w: &str| s.events.iter().filter(|e| e.text.contains(w)).count();
     let (mut iron, mut made) = (0.0, [0usize; 3]);

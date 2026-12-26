@@ -46,6 +46,8 @@ Captains learn by doing, and lose what they know only when they die. Choose one 
 - **Marching**: the host walks faster and eats less on the way. Learned on the road.
 - **Building**: walls and houses rise faster in a village of yours where the captain rests. Any captain helps, an experienced one more. Learned by being there while people build.
 
+A captain who is renowned for something and falls in battle gets a monument in their home village.
+
 In a fight they stay behind their followers. The other lords' captains learn too, at half the speed.
 
 ## Smithies and walls

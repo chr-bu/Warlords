@@ -882,6 +882,40 @@ mod tests {
     }
 
     #[test]
+    fn a_renowned_captain_who_falls_gets_a_monument() {
+        let fall = |known: f32| {
+            let mut s = Sim::new(7, Rivals::None);
+            let c = s.hosts[0].captain;
+            s.skills.insert(c, vec![0.1, known]);
+            while s.p(c).dead.is_none() {
+                s.hurt(c, 90.0, true);
+            }
+            (s, c)
+        };
+        let count = |s: &Sim| s.buildings.iter().filter(|b| b.kind == BKind::Monument).count();
+        let (s, _) = fall(0.6);
+        assert!(count(&s) == 0 && !told(&s, "monument"));
+        let (mut s, c) = fall(0.8);
+        assert!(count(&s) == 1 && told(&s, "the renowned fighter, and will raise a monument"));
+        let b = s.buildings.iter().position(|b| b.kind == BKind::Monument).unwrap();
+        assert!(s.buildings[b].village == s.p(c).village && s.buildings[b].folk == [c] && s.buildings[b].built < 0.1);
+        let days = (0..16).find(|_| {
+            run(&mut s, 240);
+            s.buildings[b].built >= 1.0
+        });
+        println!("finished after {days:?} days");
+        assert!(days.is_some() && told(&s, "The monument to"));
+        // It is nobody's home, and it is kept in a save.
+        assert!(s.live.iter().all(|&p| s.p(p).home as usize != b));
+        assert!(decode(&encode(&s).unwrap()).unwrap().buildings[b].folk == [c]);
+        // Only those who fall in battle are honoured so.
+        let c = s.hosts[0].captain;
+        s.skills.insert(c, vec![0.9]);
+        s.die(c, "in their sleep");
+        assert!(count(&s) == 1);
+    }
+
+    #[test]
     fn experience_makes_captains_better() {
         // The same march, and the same village to win, with and without it.
         let time = |known: Vec<f32>| {

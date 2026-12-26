@@ -5,7 +5,8 @@ What has changed in each release of Warlords, newest first. The downloads are on
 
 ## Unreleased
 
-Nothing yet.
+### New
+- When a renowned captain falls in battle, their home village raises a monument to them near the green. Click it to see whom it honours.
 
 ## 0.1.2 (2026-12-26)
 

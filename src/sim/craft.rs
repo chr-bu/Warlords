@@ -387,7 +387,12 @@ impl Sim {
         }
         if self.rng.chance(if fierce { 0.25 } else { 0.07 }) {
             self.set_gear(t, None);
-            return self.die(t, "in a skirmish");
+            let fallen = Some(self.realm_of(t)).filter(|_| self.p(t).captain);
+            self.die(t, "in a skirmish");
+            if let Some(realm) = fallen {
+                self.honour(t, realm);
+            }
+            return;
         }
         self.pm(t).health = 26.0;
         if self.p(t).captain && self.p(t).host.and_then(|h| self.host(h)).is_some_and(|h| h.members.len() > 1) {

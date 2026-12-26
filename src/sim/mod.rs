@@ -136,7 +136,7 @@ impl Person {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum BKind { Cottage, Longhouse, Tall, Hall, Smithy, Barn, Mill, Well, Jetty, Stall, Mine }
+pub enum BKind { Cottage, Longhouse, Tall, Hall, Smithy, Barn, Mill, Well, Jetty, Stall, Mine, Monument }
 
 impl BKind {
     pub fn half(self) -> Vec2 {
@@ -152,6 +152,7 @@ impl BKind {
             BKind::Jetty => vec2(1.0, 4.5),
             BKind::Stall => vec2(1.4, 0.9),
             BKind::Mine => vec2(2.2, 2.2),
+            BKind::Monument => vec2(1.2, 1.2),
         }
     }
     pub fn title(self) -> &'static str {
@@ -167,6 +168,7 @@ impl BKind {
             BKind::Jetty => "Jetty",
             BKind::Stall => "Market stall",
             BKind::Mine => "Iron mine",
+            BKind::Monument => "Monument",
         }
     }
     pub fn is_home(self) -> bool {
@@ -181,7 +183,7 @@ pub struct Building {
     pub p: Vec2,
     pub dir: Vec2, // way the door faces
     pub built: f32,
-    pub folk: Vec<Pid>,
+    pub folk: Vec<Pid>, // who lives here, or whom a monument is for
     pub hue: u8,
 }
 impl Building {

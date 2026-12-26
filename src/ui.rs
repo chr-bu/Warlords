@@ -548,12 +548,25 @@ fn house(ui: &mut egui::Ui, g: &mut Game, b: u32, next: &mut Option<Sel>) {
             ui.label("Traders carry iron on to villages that have none.");
         }
         BKind::Hall => { ui.label("Where the village meets and the stories are kept."); }
+        BKind::Monument => {
+            if let Some(&p) = h.folk.first() {
+                let q = s.p(p);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label("In memory of");
+                    if link(ui, q.full()) {
+                        *next = Some(Sel::Person(p));
+                    }
+                });
+                ui.label(format!("Renowned {}. Fell in battle in {}, aged {}.", s.renown(p).unwrap_or("captain".into()), s.date(q.dead.unwrap_or(s.day)).to_lowercase(), q.age(s.day) as u32));
+            }
+        }
         BKind::Mill => { ui.label("Turns when there is wind and grain."); }
         BKind::Jetty => { ui.label("The boats go out from here every morning."); }
         k if k.is_home() && h.folk.is_empty() => { ui.label("Nobody lives here yet."); }
         _ => {}
     }
-    for &p in &h.folk {
+    for &p in h.folk.iter().filter(|_| h.kind != BKind::Monument) {
         let q = s.p(p);
         ui.horizontal(|ui| {
             if link(ui, q.full()) {

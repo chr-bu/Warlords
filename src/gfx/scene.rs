@@ -421,6 +421,7 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
             BKind::Jetty => M::Jetty,
             BKind::Stall => M::Stall,
             BKind::Mine => M::Mine,
+            BKind::Monument => M::Monument,
         };
         if bd.kind == BKind::Jetty {
             p.y = 0.0;
@@ -429,10 +430,16 @@ pub fn build(s: &Sim, d: &mut Decor, cam: &Camera, size: (u32, u32), dt: f32, x:
         i.c1 = rgb(WALL[bd.hue as usize % 6]);
         i.c2 = if bd.kind == BKind::Stall { realm } else { rgb(ROOF[bd.hue as usize / 7 % 6]) };
         if bd.built < 1.0 {
-            b[M::Scaffold as usize].push(plain(p, yaw, Vec3::ONE, 41));
+            b[M::Scaffold as usize].push(plain(p, yaw, if bd.kind == BKind::Monument { vec3(0.5, 0.85, 0.65) } else { Vec3::ONE }, 41));
             i.s = vec3(1.0, bd.built.max(0.04), 1.0);
+            if bd.kind == BKind::Monument {
+                i.s.y = (bd.built * 1.5).clamp(0.06, 1.0); // the base first
+            }
         }
         b[m as usize].push(i);
+        if bd.kind == BKind::Monument && bd.built > 0.8 {
+            b[M::Statue as usize].push(plain(p, yaw, Vec3::ONE, 40));
+        }
         if bd.kind == BKind::Mill {
             i.ph = bd.hue as f32;
             b[M::Sails as usize].push(i);
