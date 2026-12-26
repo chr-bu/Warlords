@@ -374,7 +374,9 @@ impl Sim {
             }
             _ => false,
         };
-        if !there && self.host(id).unwrap().order != o {
+        let h = self.host(id).unwrap();
+        // One whose way is barred takes the order up again by itself.
+        if !there && h.order != o && h.bound != Some(o) {
             self.order(id, o);
         }
     }

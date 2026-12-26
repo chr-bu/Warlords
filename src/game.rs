@@ -598,6 +598,79 @@ mod tests {
         assert!(decode(&encode(&s).unwrap()).unwrap().hosts.len() == s.hosts.len());
     }
 
+    /// A host is sent from one side of a village to the other. Did it go through the middle, and did it arrive?
+    /// The rival host inside is either known of when they set out, or settles in behind their backs.
+    fn passing(ours: usize, theirs: usize, seconds: usize, stop: bool, known: bool) -> (Sim, bool, bool) {
+        let (mut s, a, b) = meeting(Rivals::Neighbourly, Posture::Gentle, ours, theirs);
+        let v = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        s.villages[v].realm = 3; // it belongs to those who rest in it
+        let other = s.villages[v].near[0] as usize;
+        s.villages[other].realm = PLAYER; // somewhere to go home to
+        s.host_mut(b).unwrap().realm = 3;
+        s.host_mut(b).unwrap().pos = s.villages[v].c + vec2(4.0, 2.0);
+        let c = s.villages[v].c;
+        s.host_mut(a).unwrap().food = 500.0;
+        // The two sides of the village furthest apart that have a road through it.
+        let w = &s.world;
+        let ring: Vec<_> = (0..24).map(|k| c + glam::Vec2::from_angle(k as f32 * 0.2618) * 45.0).filter(|&p| w.walkable(p) && w.connected(c, p)).collect();
+        let mut best = None;
+        let mut search = Default::default();
+        for &p in &ring {
+            for &q in ring.iter().filter(|q| (**q - p).length() > 80.0) {
+                let Some(l) = s.world.path(&mut search, p, q, false) else { continue };
+                let near = l.iter().map(|n| (*n - c).length()).fold(f32::MAX, f32::min);
+                if best.is_none_or(|b: (f32, _, _)| near < b.0) {
+                    best = Some((near, p, q));
+                }
+            }
+        }
+        let (near, from, to) = best.unwrap();
+        assert!(near < 12.0, "no road through: {near}");
+        s.host_mut(a).unwrap().pos = from;
+        for p in s.host(a).unwrap().members.clone().into_iter().chain([s.host(a).unwrap().captain]) {
+            s.pm(p).pos = from;
+        }
+        if stop {
+            s.order(a, Order::Village(v as u16, Deed::Visit));
+            run(&mut s, 25);
+        }
+        let rest = s.host(b).unwrap().pos;
+        if !known {
+            s.host_mut(b).unwrap().pos = rest + vec2(200.0, 0.0);
+        }
+        s.order(a, Order::Go(to));
+        s.host_mut(b).unwrap().pos = rest;
+        let across = (to - c).normalize();
+        let mut through = false;
+        for _ in 0..seconds {
+            run(&mut s, 1);
+            let Some(h) = s.host(a) else { break };
+            through |= (h.pos - c).length() < 18.0 && (h.pos - c).dot(across) > 8.0;
+        }
+        let there = s.host(a).is_some_and(|h| (h.pos - to).length() < 3.0);
+        (s, through, there)
+    }
+
+    #[test]
+    fn nobody_marches_past_a_rival_host_in_a_village() {
+        // The village is taken while they are on their way: they are stopped, and an even host turns back.
+        let (s, through, there) = passing(11, 11, 60, false, false);
+        assert!(!through && !there && told(&s, "bars the way through") && told(&s, "backed down"));
+        // They know of it: they go round.
+        let (_, through, there) = passing(11, 11, 110, false, true);
+        assert!(!through && there);
+        // Stopping there first does not help.
+        let (s, through, there) = passing(11, 11, 35, true, true);
+        assert!(!through && !there && told(&s, "drawn up"));
+    }
+
+    #[test]
+    fn the_march_goes_on_when_the_way_is_clear() {
+        // Outnumbered, the others give way, and the road is open.
+        let (s, _, there) = passing(24, 9, 110, false, false);
+        assert!(there && told(&s, "bars the way through") && told(&s, "backed down"));
+    }
+
     #[test]
     fn even_visitors_leave_a_gentle_host_and_fight_a_firm_one() {
         let (mut s, _, b) = meeting(Rivals::Neighbourly, Posture::Gentle, 11, 11);

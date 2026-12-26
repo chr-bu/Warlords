@@ -70,6 +70,7 @@ pub struct World {
 #[derive(Default)]
 pub struct Search {
     pub brief: bool, // give up early: not worth a long way round
+    pub shun: Vec<(Vec2, f32)>, // places to keep away from, and how far, unless the way round is very long
     g: Vec<f32>,
     came: Vec<u32>,
     stamp: Vec<u32>,
@@ -706,6 +707,12 @@ impl World {
                     && (self.nav[z as usize * NAV + nx as usize] == 0.0 || self.nav[nz as usize * NAV + x as usize] == 0.0)
                 {
                     continue;
+                }
+                if !s.shun.is_empty() {
+                    let p = (vec2(nx as f32, nz as f32) + 0.5) * NAVC;
+                    if s.shun.iter().any(|(q, r)| (p - *q).length_squared() < r * r) {
+                        c *= 6.0;
+                    }
                 }
                 let w = self.wear[idx(nx as usize * 2 + 1, nz as usize * 2 + 1)];
                 let g = s.g[i] + c * (1.0 - 0.38 * w) * if dx != 0 && dz != 0 { 1.414 } else { 1.0 };

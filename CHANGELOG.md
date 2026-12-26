@@ -5,14 +5,20 @@ What has changed in each release of Warlords, newest first. The downloads are on
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.2 (2026-12-26)
+
 ### New
 - Captains learn by doing: speech, battle, marching and building. Their host's panel shows how far they have come, and the Chronicle tells when they become practised, seasoned or renowned.
 - Walls and houses rise faster in a village of yours where a captain rests.
 - When a captain is lost or a new one is named, people with experience as captains come first.
 
 ### Changed
+- A host can no longer march through a village where a rival host is resting. It goes round if there is a way, and is otherwise stopped at the edge until one of the two gives way.
 - Captains stay behind their followers in a fight and at a gate, and a wounded captain keeps the command. Far fewer are lost.
 - The other lords' captains learn too, at half the speed of yours.
+- Saves from earlier versions still open, but saves from this version do not open in earlier ones.
 
 ## 0.1.1 (2026-12-26)
 
