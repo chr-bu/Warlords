@@ -41,6 +41,9 @@ pub struct Host {
     /// Beating on a village's gates.
     #[serde(skip)]
     pub siege: bool,
+    /// Weapons just taken from the rack, and in which village, until the Chronicle has told of them.
+    #[serde(skip)]
+    pub handed: Vec<(usize, Pid, Make)>,
 }
 
 impl Host {
@@ -125,6 +128,7 @@ impl Sim {
             halted: 0.0,
             facing: None,
             siege: false,
+            handed: vec![],
         });
         self.enlist(id, captain);
         self.host_mut(id).unwrap().members.clear();
@@ -627,6 +631,8 @@ impl Sim {
         }
         if let Some(v) = near.filter(|&v| militia.is_none() && !marching && self.villages[v].realm == realm) {
             self.arm(id, v);
+        } else {
+            self.tell_arms(id);
         }
         // Winning a village over.
         if let (Order::Village(v, Deed::WinOver), false) = (order, marching) {
@@ -812,7 +818,9 @@ impl Sim {
         self.host_mut(h).unwrap().pos = c;
         self.host_mut(h).unwrap().order = Order::Attack(foe);
         let fr = self.host(foe).unwrap().realm;
-        self.tell(What::Clash, c, Some(lead), if own == PLAYER { own } else { fr }, format!("The people of {name} have taken up arms."));
+        let gear: Vec<Make> = self.host(h).unwrap().members.iter().filter_map(|&p| self.gear(p)).collect();
+        let with = if gear.is_empty() { String::new() } else { format!(", with {} from the smithy", craft::listed(&gear)) };
+        self.tell(What::Clash, c, Some(lead), if own == PLAYER { own } else { fr }, format!("The people of {name} have taken up arms{with}."));
     }
 
     fn muster_militia(&mut self, h: u32, v: usize, n: usize) {

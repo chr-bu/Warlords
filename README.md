@@ -37,7 +37,7 @@ The game saves itself every five minutes and when you leave, to `~/.local/share/
 
 ## Smithies and walls
 
-Send a captain to one of your own villages and choose *Put the smithy to work*. A gentle captain gets ploughs (richer harvests), a firm one bows, a fierce one swords. Swords need iron, which comes from villages with a mine and travels with the traders. A host resting in its own village takes what is on the rack.
+Send a captain to one of your own villages and choose *Put the smithy to work*. A gentle captain gets ploughs (richer harvests), a firm one bows, a fierce one swords. Swords need iron, which comes from villages with a mine and travels with the traders. A host resting in its own village takes what is on the rack, and the Chronicle tells what was taken and how many are armed.
 
 *Put the village on its guard*, on the card of one of your villages, has its people raise a wall with gates. While it is on its guard, a host that comes by force must be stronger than the village, or break down the gates under fire.
 

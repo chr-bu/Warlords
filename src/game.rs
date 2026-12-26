@@ -721,10 +721,26 @@ mod tests {
         println!("{} swords for {} after four days", s.armed(host, Make::Swords), host.size());
         assert!(s.armed(host, Make::Swords) >= 4 && s.might(host) > bare + 1.5);
         assert_eq!(s.gear(host.captain), Some(Make::Swords));
+        for e in s.events.iter().filter(|e| e.text.contains("from the smithy")) {
+            println!("{}", e.text);
+        }
+        assert!(told(&s, "took 1 sword from the smithy") && told(&s, "armed now"));
         // They go back on the rack when everybody goes home.
         let n = s.armed(host, Make::Swords) + s.town(v).has(Make::Swords) as usize;
         s.disband(h);
         assert!(s.town(v).has(Make::Swords) as usize + s.craft.towns.iter().enumerate().filter(|t| t.0 != v).map(|t| t.1.has(Make::Swords) as usize).sum::<usize>() >= n.min(40));
+    }
+
+    #[test]
+    fn a_rack_full_of_weapons_is_handed_out_in_one_entry() {
+        let mut s = Sim::new(7, Rivals::None);
+        let v = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+        s.craft.towns[v].stock = vec![0, 3, 2];
+        s.tick();
+        run(&mut s, 20);
+        let l: Vec<&str> = s.events.iter().filter(|e| e.text.contains("from the smithy")).map(|e| e.text.as_str()).collect();
+        println!("{l:?}");
+        assert!(l.len() == 1 && l[0].contains("took 3 bows and 2 swords from the smithy") && l[0].contains("5 of"));
     }
 
     #[test]

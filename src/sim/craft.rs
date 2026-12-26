@@ -171,6 +171,13 @@ pub struct Craft {
 
 const RACK: u16 = 12;
 
+/// "1 sword", "3 bows and 2 swords"
+pub(super) fn listed(gear: &[Make]) -> String {
+    let n = |m: Make| gear.iter().filter(|&&g| g == m).count();
+    let l: Vec<String> = Make::ALL.into_iter().filter(|&m| n(m) > 0).map(|m| format!("{} {}", n(m), if n(m) == 1 { m.spec().one } else { m.spec().many })).collect();
+    l.join(" and ")
+}
+
 impl Sim {
     pub fn town(&self, v: usize) -> &Town {
         &self.craft.towns[v]
@@ -264,7 +271,8 @@ impl Sim {
             self.pm(id).remember(day, line);
         }
         if done {
-            let text = if m.weapon() { format!("The rack at the smithy in {vn} is full of {}.", s.many) } else { format!("There is a new plough for every field in {vn}.") };
+            let wanted = realm == PLAYER && self.hosts.iter().any(|h| h.realm == PLAYER && h.militia.is_none() && [h.captain].iter().chain(&h.members).any(|&p| self.gear(p).is_none()));
+            let text = if m.weapon() { format!("The rack at the smithy in {vn} is full of {}.{}", s.many, if wanted { " A host that rests there will take them up." } else { "" }) } else { format!("There is a new plough for every field in {vn}.") };
             self.tell(What::Work, c, Some(id), realm, text);
             if !m.weapon() {
                 self.craft.towns[v].order = None;
@@ -299,15 +307,37 @@ impl Sim {
     /// A host resting at home takes what is on the rack: the captain first, then the others.
     pub(super) fn arm(&mut self, host: u32, v: usize) {
         if self.town(v).weapons() == 0 {
-            return;
+            return self.tell_arms(host);
         }
         let h = self.host(host).unwrap();
-        let Some(id) = [h.captain].into_iter().chain(h.members.iter().copied()).find(|&p| self.gear(p).is_none()) else { return };
+        let Some(id) = [h.captain].into_iter().chain(h.members.iter().copied()).find(|&p| self.gear(p).is_none()) else { return self.tell_arms(host) };
         let captain = id == h.captain;
         let Some(m) = self.take_weapon(v, captain) else { return };
         self.set_gear(id, Some(m));
+        self.host_mut(host).unwrap().handed.push((v, id, m));
         let (day, vn) = (self.day, self.villages[v].name.clone());
         self.pm(id).remember(day, format!("Was given a {} from the smithy in {vn}.", m.spec().one));
+    }
+    /// They are handed out one at a time, but told of together. The other lords keep theirs to themselves.
+    pub(super) fn tell_arms(&mut self, host: u32) {
+        let Some(h) = self.host_mut(host) else { return };
+        let handed = std::mem::take(&mut h.handed);
+        let Some(&(v, first, _)) = handed.first() else { return };
+        let h = self.host(host).unwrap();
+        if h.realm != PLAYER {
+            return;
+        }
+        let (cap, pos, size) = (h.captain, h.pos, h.size());
+        let armed = Make::ALL.iter().filter(|m| m.weapon()).map(|&m| self.armed(h, m)).sum::<usize>();
+        let gear: Vec<Make> = handed.iter().map(|a| a.2).collect();
+        let (n, vn, what) = (self.p(cap).full(), &self.villages[v].name, listed(&gear));
+        let now = if armed == size { "Everyone is armed now".to_string() } else { format!("{armed} of {size} {} armed now", if armed == 1 { "is" } else { "are" }) };
+        let text = match handed.len() {
+            1 if first == cap => format!("{n} took {what} from the smithy in {vn}. {now}."),
+            1 => format!("{} of {n}'s host took {what} from the smithy in {vn}. {now}.", self.p(first).full()),
+            _ => format!("{n}'s host took {what} from the smithy in {vn}. {now}."),
+        };
+        self.tell(What::Work, pos, Some(cap), PLAYER, text);
     }
     pub(super) fn take_weapon(&mut self, v: usize, captain: bool) -> Option<Make> {
         let t = &self.craft.towns[v];
