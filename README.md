@@ -37,6 +37,17 @@ The menu (Esc) has the sharpness of the scenery, lighter grass and shadows, and 
 
 The game saves itself every five minutes and when you leave, to `~/.local/share/warlords/` on Linux and Mac, and `%APPDATA%\Warlords` on Windows. Saves can be copied between them.
 
+## Captains
+
+Captains learn by doing, and lose what they know only when they die. Choose one to see how far they have come.
+
+- **Speech**: wins villages over faster. Learned by winning them, gently or firmly.
+- **Battle**: the host strikes harder and counts for more. Learned by fighting.
+- **Marching**: the host walks faster and eats less on the way. Learned on the road.
+- **Building**: walls and houses rise faster in a village of yours where the captain rests. Any captain helps, an experienced one more. Learned by being there while people build.
+
+In a fight they stay behind their followers. The other lords' captains learn too, at half the speed.
+
 ## Smithies and walls
 
 Send a captain to one of your own villages and choose *Put the smithy to work*. A gentle captain gets ploughs (richer harvests), a firm one bows, a fierce one swords. Swords need iron, which comes from villages with a mine and travels with the traders. A host resting in its own village takes what is on the rack, and the Chronicle tells what was taken and how many are armed.
@@ -61,6 +72,7 @@ Add `--bench` to time each picture. `--shots` renders without a window: day, vil
 - `src/sim/life.rs`: friendship, marriage, birth, death, moving house
 - `src/sim/hosts.rs`: captains, winning villages, stand-offs, skirmishes, rival lords
 - `src/sim/lords.rs`: what the other lords want in a contested land, and how they go about it
+- `src/sim/captain.rs`: what captains learn and what it is worth. A new skill is a row in `Knack::spec`
 - `src/sim/craft.rs`: ploughs, bows and swords, iron mines, missiles, walls and sieges. A new weapon is a row in `Make::spec`, a new missile a row in `Missile::spec`
 - `src/gfx/`: models, shaders and the renderer
 - `src/ui.rs`, `src/app.rs`, `src/game.rs`, `src/audio.rs`: interface, window, play, sound

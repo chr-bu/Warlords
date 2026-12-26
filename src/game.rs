@@ -71,7 +71,8 @@ pub struct Game {
 
 pub const MAC: bool = cfg!(target_os = "macos");
 
-const MAGIC: &[u8; 8] = b"WARLRD03";
+const MAGIC: &[u8; 8] = b"WARLRD04";
+const BEFORE_SKILLS: &[u8; 8] = b"WARLRD03";
 const BEFORE_CRAFTS: &[u8; 8] = b"WARLRD02";
 const BEFORE_WILDLIFE: &[u8; 8] = b"WARLRD01";
 
@@ -93,16 +94,20 @@ pub fn decode(b: &[u8]) -> Result<Sim, String> {
     // Older saves have the same layout with the last parts missing: add those empty, then fill them.
     let missing = match b.get(..8) {
         Some(m) if m == MAGIC => 0,
-        Some(m) if m == BEFORE_CRAFTS => 1,
-        Some(m) if m == BEFORE_WILDLIFE => 2,
+        Some(m) if m == BEFORE_SKILLS => 1,
+        Some(m) if m == BEFORE_CRAFTS => 2,
+        Some(m) if m == BEFORE_WILDLIFE => 3,
         _ => return Err("this save is from another version of the game".into()),
     };
     let mut v = b[8..].to_vec();
-    if missing > 1 {
+    if missing > 2 {
         v.extend(postcard::to_stdvec(&Wild::default()).map_err(|e| e.to_string())?);
     }
-    if missing > 0 {
+    if missing > 1 {
         v.extend(postcard::to_stdvec(&Craft::default()).map_err(|e| e.to_string())?);
+    }
+    if missing > 0 {
+        v.push(0); // nobody has learned anything
     }
     let mut s: Sim = postcard::from_bytes(&v).map_err(|e| e.to_string())?;
     if s.wild.animals.is_empty() {
@@ -504,7 +509,7 @@ mod tests {
         (a.wild, a.craft) = (Wild::default(), Craft::default());
         a.deer = (0..40).map(|k| { let p = a.villages[0].c + vec2(k as f32, 60.0); Beast { pos: p, prev: p, yaw: 0.0, goal: p, t: 0.0, owner: 0, shade: 0 } }).collect();
         let mut old = encode(&a).unwrap();
-        old.truncate(old.len() - postcard::to_stdvec(&Wild::default()).unwrap().len() - postcard::to_stdvec(&Craft::default()).unwrap().len());
+        old.truncate(old.len() - postcard::to_stdvec(&Wild::default()).unwrap().len() - postcard::to_stdvec(&Craft::default()).unwrap().len() - 1);
         old[..8].copy_from_slice(BEFORE_WILDLIFE);
         let mut b = decode(&old).unwrap();
         assert_eq!(a.live, b.live);
@@ -530,6 +535,7 @@ mod tests {
         assert!(decode(b"WARLRD01xx").is_err());
         assert!(decode(b"WARLRD02xx").is_err());
         assert!(decode(b"WARLRD03xx").is_err());
+        assert!(decode(b"WARLRD04xx").is_err());
     }
 
     #[test]
@@ -741,6 +747,120 @@ mod tests {
         let l: Vec<&str> = s.events.iter().filter(|e| e.text.contains("from the smithy")).map(|e| e.text.as_str()).collect();
         println!("{l:?}");
         assert!(l.len() == 1 && l[0].contains("took 3 bows and 2 swords from the smithy") && l[0].contains("5 of"));
+    }
+
+    #[test]
+    fn captains_direct_a_fight_from_behind() {
+        let (mut s, a, b) = meeting(Rivals::Contested, Posture::Fierce, 14, 14);
+        s.order(a, Order::Attack(b));
+        let (mut n, mut behind) = (0, 0);
+        for _ in 0..120 * 20 {
+            s.tick();
+            let (Some(h), Some(e)) = (s.host(a), s.host(b)) else { break };
+            if !h.fighting || s.ticks % 20 != 0 || h.members.len() < 3 {
+                continue;
+            }
+            let near = |p: Pid| e.members.iter().map(|&m| (s.p(m).pos - s.p(p).pos).length()).fold(f32::MAX, f32::min);
+            let front = h.members.iter().filter(|&&m| near(m) < near(h.captain)).count();
+            n += 1;
+            behind += usize::from(front * 2 > h.members.len());
+        }
+        println!("behind their people for {behind} of {n} seconds");
+        assert!(n > 5 && behind * 10 >= n * 7);
+    }
+
+    #[test]
+    fn a_wounded_captain_leads_on_and_learns() {
+        let mut s = Sim::new(7, Rivals::None);
+        let h = s.hosts[0].id;
+        let c = s.hosts[0].captain;
+        // Most blows that bring a captain down only wound them.
+        let mut led_on = 0;
+        for _ in 0..12 {
+            s.hurt(c, 90.0, false);
+            if s.p(c).dead.is_some() {
+                break;
+            }
+            led_on += 1;
+            assert!(s.host(h).unwrap().captain == c && s.p(c).captain);
+        }
+        assert!(led_on > 0);
+        let c = s.host(h).unwrap().captain;
+        s.pm(c).captain = true;
+        for _ in 0..40 {
+            s.learn(c, Knack::Speech, 0.1);
+        }
+        assert!(s.knack(c, Knack::Speech) > 0.9 && s.knack(c, Knack::Speech) <= 1.0 && s.knack(c, Knack::Works) == 0.0);
+        assert!(told(&s, "has become a renowned speaker"));
+    }
+
+    #[test]
+    fn experience_makes_captains_better() {
+        // The same march, and the same village to win, with and without it.
+        let time = |known: Vec<f32>| {
+            let mut s = Sim::new(7, Rivals::None);
+            let (h, c) = (s.hosts[0].id, s.hosts[0].captain);
+            s.skills.insert(c, known);
+            s.host_mut(h).unwrap().food = 500.0;
+            let home = s.p(c).village as usize;
+            let v = s.villages[home].near[0];
+            s.order(h, Order::Village(v, Deed::WinOver));
+            let mut there = 0;
+            for t in 0..2400 {
+                run(&mut s, 1);
+                if there == 0 && s.host(h).unwrap().path.is_empty() {
+                    there = t;
+                }
+                if s.villages[v as usize].realm == PLAYER {
+                    return (there, t - there, s.knack(c, Knack::Speech), s.knack(c, Knack::March));
+                }
+            }
+            panic!("never won");
+        };
+        let (new, old) = (time(vec![]), time(vec![0.9, 0.9, 0.9, 0.9]));
+        println!("march and winning over: {new:?} without experience, {old:?} with");
+        assert!(new.2 > 0.05 && new.3 > 0.0);
+        assert!(old.0 * 10 < new.0 * 9 && old.1 * 10 < new.1 * 9);
+    }
+
+    #[test]
+    fn walls_rise_faster_under_a_captain() {
+        let days = |stay: bool, works: f32| {
+            let mut s = Sim::new(7, Rivals::None);
+            let v = s.villages.iter().position(|v| v.realm == PLAYER).unwrap();
+            let (h, c) = (s.hosts[0].id, s.hosts[0].captain);
+            s.skills.insert(c, vec![0.0, 0.0, 0.0, works]);
+            s.host_mut(h).unwrap().food = 500.0;
+            if !stay {
+                // In the next village, so that the same people are at home.
+                let away = s.villages[s.villages[v].near[0] as usize].c;
+                s.host_mut(h).unwrap().pos = away;
+                for p in s.host(h).unwrap().members.clone().into_iter().chain([c]) {
+                    s.pm(p).pos = away;
+                }
+            }
+            s.set_guard(v, true);
+            run(&mut s, 3 * 240);
+            println!("captain {stay}, skill {works}: {:.0} % after three days, learned {:.2}", s.town(v).walls() * 100.0, s.knack(c, Knack::Works));
+            (s.town(v).wall.as_ref().unwrap().share(), s.knack(c, Knack::Works))
+        };
+        let (none, new, old) = (days(false, 0.0), days(true, 0.0), days(true, 0.9));
+        assert!(new.0 > none.0 && old.0 > new.0 && new.1 > 0.1);
+    }
+
+    #[test]
+    fn saves_from_before_captains_learned_still_open() {
+        let mut a = Sim::new(11, Rivals::Contested);
+        run(&mut a, 20);
+        a.skills.clear();
+        let mut old = encode(&a).unwrap();
+        old.truncate(old.len() - 1);
+        old[..8].copy_from_slice(BEFORE_SKILLS);
+        let b = decode(&old).unwrap();
+        assert!(b.live == a.live && b.craft.towns.len() == a.craft.towns.len() && b.skills.is_empty());
+        // And what they know now is kept.
+        a.skills.insert(5, vec![0.5, 0.25]);
+        assert_eq!(decode(&encode(&a).unwrap()).unwrap().skills, a.skills);
     }
 
     #[test]

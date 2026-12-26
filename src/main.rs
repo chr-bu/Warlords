@@ -139,7 +139,9 @@ fn shots(seed: u32) {
                 }
             }
             let w = &g.sim.wild;
-            g.sel = if n == "standoff" {
+            g.sel = if n == "captain" {
+                g.active.map_or(game::Sel::None, game::Sel::Host)
+            } else if n == "standoff" {
                 g.sim.hosts.iter().find(|h| h.facing.is_some()).map_or(game::Sel::None, |h| game::Sel::Host(h.id))
             } else if let Some(k) = busy {
                 g.sim.live.iter().find(|&&i| { let t = &g.sim.p(i).task; t.kind == k && t.doing }).map_or(game::Sel::None, |&i| game::Sel::Person(i))
@@ -199,7 +201,21 @@ fn simulate(seed: u32, years: f32) {
     let bot = std::env::args().any(|a| a == "--stand-in");
     let (mut had, mut lost, mut won_at) = (1, 0, None);
     let mut fates = std::collections::BTreeMap::<String, u32>::new();
+    let (mut led, mut fell): (Vec<(u32, u32)>, [usize; 3]) = (vec![], [0; 3]);
     while s.day < end {
+        if s.ticks % 20 == 0 {
+            // Captains killed in fights, dead of something else, or too badly hurt to go on.
+            for &(h, c) in led.iter().filter(|l| s.host(l.0).is_none_or(|h| h.captain != l.1)) {
+                let name = s.p(c).full();
+                match s.p(c).dead {
+                    Some(_) if s.events.iter().rev().take(60).any(|e| e.text.starts_with(&name) && e.text.contains("in a skirmish")) => fell[0] += 1,
+                    Some(_) => fell[1] += 1,
+                    None if s.host(h).is_some() => fell[2] += 1,
+                    None => {}
+                }
+            }
+            led = s.hosts.iter().filter(|h| h.militia.is_none()).map(|h| (h.id, h.captain)).collect();
+        }
         if bot && s.ticks % 200 == 0 {
             stand_in(&mut s);
         }
@@ -235,6 +251,8 @@ fn simulate(seed: u32, years: f32) {
     let n = |w: sim::What| s.events.iter().filter(|e| e.what == w).count();
     println!("{:.0} ticks/s, worst tick {worst} us; recent events: births {} deaths {} love {} rule {} clash {}", (years * sim::YEAR * sim::DAY / sim::DT) / t.elapsed().as_secs_f32(), n(sim::What::Birth), n(sim::What::Death), n(sim::What::Love), n(sim::What::Rule), n(sim::What::Clash));
     println!("player: won {}, lost a village {lost} times, holds {had}", won_at.map_or("never".into(), |y| format!("after {y:.1} years")));
+    println!("captains: {} killed in fights, {} died otherwise, {} hurt and replaced", fell[0], fell[1], fell[2]);
+    println!("learned: {}", s.hosts.iter().filter(|h| h.militia.is_none()).map(|h| format!("{}:{}", h.realm, sim::Knack::ALL.iter().map(|&k| format!("{:.0}", s.knack(h.captain, k) * 100.0)).collect::<Vec<_>>().join("/"))).collect::<Vec<_>>().join("  "));
     let told = |w: &str| s.events.iter().filter(|e| e.text.contains(w)).count();
     let (mut iron, mut made) = (0.0, [0usize; 3]);
     for (v, t) in s.craft.towns.iter().enumerate() {

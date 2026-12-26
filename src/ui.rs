@@ -53,7 +53,7 @@ fn link(ui: &mut egui::Ui, s: impl Into<String>) -> bool {
 }
 fn bar(ui: &mut egui::Ui, name: &str, v: f32, c: Color32) {
     ui.horizontal(|ui| {
-        let (l, _) = ui.allocate_exact_size(vec2(56.0, 18.0), Sense::hover());
+        let (l, _) = ui.allocate_exact_size(vec2(64.0, 18.0), Sense::hover());
         let font = egui::TextStyle::Small.resolve(ui.style());
         ui.painter().text(l.left_center(), Align2::LEFT_CENTER, name, font, DIM);
         let (r, _) = ui.allocate_exact_size(vec2(200.0, 8.0), Sense::hover());
@@ -656,6 +656,16 @@ fn host(ui: &mut egui::Ui, g: &mut Game, h: u32, next: &mut Option<Sel>) {
     ui.label(RichText::new(format!("{}'s host", g.sim.p(host.captain).name)).heading().color(GOLD));
     ui.label(host.describe(&g.sim));
     ui.label(format!("{}, {:.0} food", arms(&g.sim, &host), host.food));
+    ui.add_space(4.0);
+    ui.label(RichText::new(format!("What {} has learned", g.sim.p(host.captain).name)).color(DIM));
+    for k in Knack::ALL {
+        let (s, v) = (k.spec(), g.sim.knack(host.captain, k));
+        let r = ui.horizontal(|ui| {
+            bar(ui, s.name, v * 100.0, GOLD.gamma_multiply(0.8));
+            ui.label(RichText::new(crate::sim::captain::rank_name(v)).small().color(DIM));
+        });
+        r.response.on_hover_text(s.tip);
+    }
     ui.separator();
     egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
         ui.set_width(380.0);

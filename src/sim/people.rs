@@ -443,6 +443,7 @@ impl Sim {
                 }
             }
             Kind::Build => {
+                let gain = gain * self.oversight(v);
                 let b = &mut self.buildings[r as usize];
                 if b.built < 1.0 {
                     b.built += 0.07 * gain;

@@ -1,4 +1,5 @@
 //! The living part of the game. Everyone here is a persistent individual.
+pub mod captain;
 pub mod craft;
 pub mod hosts;
 pub mod life;
@@ -254,6 +255,7 @@ pub enum Sky { Clear, Cloudy, Rain, Mist, Snow }
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Rivals { None, Neighbourly, Contested }
 
+pub use captain::Knack;
 pub use craft::{Craft, Make, Missile, Part};
 pub use hosts::{Deed, Host, Order, Posture};
 pub use wild::{Act, Animal, Sp, Wild};
@@ -281,7 +283,9 @@ pub struct Sim {
     pub won: bool,
     pub dawn: u32,
     pub wild: Wild,   // the first saves ended before this
-    pub craft: Craft, // and later ones before this: anything new goes after it
+    pub craft: Craft, // later ones before this
+    /// What captains have learned, by person and then by `Knack`. Saves from before 0.1.2 have none: anything new goes after it.
+    pub skills: std::collections::BTreeMap<Pid, Vec<f32>>,
     #[serde(skip)]
     pub lords: Vec<lords::Lord>,
     #[serde(skip)]

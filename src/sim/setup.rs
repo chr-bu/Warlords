@@ -26,6 +26,7 @@ impl Sim {
             dawn: 0,
             wild: Wild::default(),
             craft: Craft::default(),
+            skills: Default::default(),
             lords: vec![],
             search: Search::default(),
             crowd: vec![],

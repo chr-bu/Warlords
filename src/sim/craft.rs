@@ -191,9 +191,10 @@ impl Sim {
         }
         self.craft.gear[id as usize] = m;
     }
-    /// A host's strength: its people, and what they carry.
+    /// A host's strength: its people, what they carry, and how well they are led.
     pub fn might(&self, h: &Host) -> f32 {
-        h.members.iter().chain([&h.captain]).map(|&p| self.gear(p).map_or(1.0, |m| m.spec().might)).sum()
+        let bare: f32 = h.members.iter().chain([&h.captain]).map(|&p| self.gear(p).map_or(1.0, |m| m.spec().might)).sum();
+        bare * (1.0 + 0.2 * self.knack(h.captain, Knack::Battle))
     }
     /// How many of a host carry something, for the interface.
     pub fn armed(&self, h: &Host, m: Make) -> usize {
@@ -365,7 +366,7 @@ impl Sim {
     /// Bows are used before the lines meet.
     pub(super) fn volley(&mut self, by: u32, at: u32) {
         let (Some(h), Some(e)) = (self.host(by), self.host(at)) else { return };
-        let marks: Vec<Pid> = e.members.iter().copied().chain([e.captain]).collect();
+        let marks = self.marks(e);
         let fierce = h.posture == Posture::Fierce || e.posture == Posture::Fierce;
         let us: Vec<(Pid, Missile)> = h.members.iter().chain([&h.captain]).filter_map(|&p| self.gear(p)?.spec().shot.map(|s| (p, s))).collect();
         for (p, m) in us {
@@ -376,7 +377,7 @@ impl Sim {
         }
     }
     /// Somebody marching or fighting is struck. Below a quarter of their health they are out of it.
-    pub(super) fn hurt(&mut self, t: Pid, harm: f32, fierce: bool) {
+    pub fn hurt(&mut self, t: Pid, harm: f32, fierce: bool) {
         if self.p(t).host.is_none() || self.p(t).dead.is_some() {
             return;
         }
@@ -389,6 +390,14 @@ impl Sim {
             return self.die(t, "in a skirmish");
         }
         self.pm(t).health = 26.0;
+        if self.p(t).captain && self.p(t).host.and_then(|h| self.host(h)).is_some_and(|h| h.members.len() > 1) {
+            // Their people carry them to the back, and they lead on from there.
+            let day = self.day;
+            if self.p(t).log.last().is_none_or(|l| !l.1.starts_with("Was wounded") || day - l.0 > 0.5) {
+                self.pm(t).remember(day, "Was wounded in a skirmish, and led on.");
+            }
+            return;
+        }
         self.leave_host(t);
         let day = self.day;
         self.pm(t).remember(day, "Was wounded in a skirmish, and lived.");
@@ -619,6 +628,7 @@ impl Sim {
         true
     }
     pub(super) fn wall_done(&mut self, id: Pid, v: usize, i: usize, gain: f32) {
+        let gain = gain * self.oversight(v);
         let t = &mut self.craft.towns[v];
         let Some(w) = t.wall.as_mut() else { return };
         if w.whole() {
@@ -720,7 +730,7 @@ impl Sim {
             }
         }
         let h = self.host(id).unwrap();
-        let marks: Vec<Pid> = h.members.iter().copied().chain([h.captain]).collect();
+        let marks = self.marks(h);
         let bows = self.town(v).has(Make::Bows) as usize;
         for (k, p) in up.into_iter().enumerate() {
             let m = if k < bows { Missile::Arrow } else { Missile::Stone };

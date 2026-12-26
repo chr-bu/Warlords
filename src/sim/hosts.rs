@@ -168,7 +168,7 @@ impl Sim {
         }).max_by(|&a, &b| {
             let f = |i: Pid| {
                 let p = self.p(i);
-                p.skill * 3.0 + if p.is(Trait::Brave) { 3.0 } else { 0.0 } + if p.is(Trait::Kind) { 1.0 } else { 0.0 } - if p.is(Trait::Timid) { 3.0 } else { 0.0 }
+                p.skill * 3.0 + self.experience(i) * 4.0 + if p.is(Trait::Brave) { 3.0 } else { 0.0 } + if p.is(Trait::Kind) { 1.0 } else { 0.0 } - if p.is(Trait::Timid) { 3.0 } else { 0.0 }
             };
             f(a).total_cmp(&f(b))
         })?;
@@ -221,7 +221,7 @@ impl Sim {
         host.members.retain(|&m| m != id);
         if was_captain && host.captain == id {
             // The most seasoned follower steps up, or the host goes home.
-            let next = self.host(h).unwrap().members.iter().copied().max_by(|&a, &b| self.p(a).skill.total_cmp(&self.p(b).skill));
+            let next = self.host(h).unwrap().members.iter().copied().max_by(|&a, &b| (self.p(a).skill + self.experience(a)).total_cmp(&(self.p(b).skill + self.experience(b))));
             match next {
                 Some(n) if self.host(h).unwrap().militia.is_none() => {
                     let host = self.host_mut(h).unwrap();
@@ -333,7 +333,9 @@ impl Sim {
         }
         let Some(hi) = self.hosts.iter().position(|h| h.id == id) else { return };
         // Captain moves along the path, dropping a trail for the column.
-        let mut pace = 2.5;
+        let lead = self.hosts[hi].captain;
+        let mut pace = 2.5 * self.pace(lead);
+        let mut walked = 0.0;
         {
             let h = &self.hosts[hi];
             let lag = h.members.iter().filter(|&&m| (self.p(m).pos - h.pos).length() > 26.0).count();
@@ -347,6 +349,7 @@ impl Sim {
             if let Some(&n) = h.path.last() {
                 let d = n - h.pos;
                 let s = pace * DT * (1.0 - slope * 0.4);
+                walked = s.min(d.length());
                 if d.length() <= s {
                     h.pos = n;
                     h.path.pop();
@@ -364,6 +367,9 @@ impl Sim {
                     self.arrived(id);
                 }
             }
+        }
+        if walked > 0.0 {
+            self.learn(lead, Knack::March, walked * 0.00016);
         }
         let Some(hi) = self.hosts.iter().position(|h| h.id == id) else { return };
         if self.hosts[hi].fighting {
@@ -396,7 +402,10 @@ impl Sim {
             Some((c, d)) => (c + d * 4.6, (-d.x).atan2(-d.y)),
             None => (cp, if marching { yaw } else { -1.57 }),
         };
-        moves.push((cap, cp, cy, true));
+        // While the others beat on a gate, the captain waits behind them, clear of the stones.
+        let back = if h.siege && self.shielded(h) { h.trail.get((h.members.len() + 6).min(h.trail.len().saturating_sub(1))).copied() } else { None };
+        let quick = if marching { self.pace(cap) } else { 1.0 };
+        moves.push((cap, back.unwrap_or(cp), cy, true));
         for (i, &m) in h.members.iter().enumerate() {
             let (to, face);
             if marching {
@@ -422,11 +431,11 @@ impl Sim {
             moves.push((m, to, face, false));
         }
         for (m, to, face, lead) in moves {
-            self.step_member(m, to, face, lead);
+            self.step_member(m, to, face, lead, quick);
         }
     }
 
-    fn step_member(&mut self, m: Pid, to: Vec2, face: f32, lead: bool) {
+    fn step_member(&mut self, m: Pid, to: Vec2, face: f32, lead: bool, quick: f32) {
         let pos = self.p(m).pos;
         let d = to - pos;
         let dist = d.length();
@@ -453,7 +462,7 @@ impl Sim {
         }
         let d = target - pos;
         let l = d.length();
-        let sp = if lead { 6.0 } else if dist > 6.0 { 3.3 } else { 2.7 };
+        let sp = if lead { 6.0 } else if dist > 6.0 { 3.3 * quick } else { 2.7 * quick };
         let s = sp * DT;
         let p = self.pm(m);
         if l > 0.12 {
@@ -612,7 +621,7 @@ impl Sim {
         let near = self.villages.iter().position(|v| (v.c - pos).length() < 24.0);
         // Meals.
         if militia.is_none() {
-            let eat = size * 0.8 / DAY;
+            let eat = size * 0.8 / DAY * if marching { 1.0 - 0.3 * self.knack(cap, Knack::March) } else { 1.0 };
             let own = near.filter(|&v| self.villages[v].realm == realm);
             if let Some(v) = own.filter(|&v| self.villages[v].food > 10.0) {
                 self.villages[v].food -= eat;
@@ -631,6 +640,9 @@ impl Sim {
         }
         if let Some(v) = near.filter(|&v| militia.is_none() && !marching && self.villages[v].realm == realm) {
             self.arm(id, v);
+            if self.building_site(v) {
+                self.learn(cap, Knack::Works, 0.00025);
+            }
         } else {
             self.tell_arms(id);
         }
@@ -643,18 +655,22 @@ impl Sim {
                 return;
             }
             let (guard, might) = (self.guard_might(v), self.pressing(v, realm).max(might));
+            let speech = 1.0 + 0.6 * self.knack(cap, Knack::Speech);
+            if posture == Posture::Gentle || (posture == Posture::Firm && might > guard) {
+                self.learn(cap, Knack::Speech, 0.0006);
+            }
             let vil = &mut self.villages[v];
             let own = vil.realm as usize;
             match posture {
                 Posture::Gentle => {
-                    let k = 0.42 + (size / 40.0).min(0.3);
+                    let k = (0.42 + (size / 40.0).min(0.3)) * speech;
                     vil.hearts[realm as usize] += k;
                     vil.hearts[own] = (vil.hearts[own] - k * 0.45).max(0.0);
                 }
                 Posture::Firm => {
                     if might > guard {
-                        vil.hearts[realm as usize] += 1.0;
-                        vil.hearts[own] = (vil.hearts[own] - 1.5).max(0.0);
+                        vil.hearts[realm as usize] += speech;
+                        vil.hearts[own] = (vil.hearts[own] - 1.5 * speech).max(0.0);
                     } else {
                         let n = vil.name.clone();
                         self.host_mut(id).unwrap().order = Order::Hold;
@@ -672,6 +688,7 @@ impl Sim {
             let vil = &self.villages[v];
             let (mine, theirs) = (vil.hearts[realm as usize], vil.hearts[own]);
             if mine > 45.0 && mine > theirs + 5.0 {
+                self.learn(cap, Knack::Speech, 0.06);
                 self.change_hands(v, realm, cap, if posture == Posture::Gentle { "gladly joined" } else { "yielded to" });
                 if let Some(h) = self.host_mut(id) {
                     h.order = Order::Hold;
@@ -849,14 +866,23 @@ impl Sim {
             hm.order = Order::Hold;
             return;
         };
+        // A captain with followers left stands behind them, and is only struck by those who get that far.
+        let (safe, theirs) = (self.shielded(h), self.shielded(e).then_some(e.captain));
         let enemies: Vec<(Pid, Vec2)> = e.members.iter().chain([&e.captain]).map(|&m| (m, self.p(m).pos)).collect();
         let ours: Vec<Pid> = h.members.iter().copied().chain([h.captain]).collect();
+        let cap = h.captain;
+        let mid = |l: &[Pid]| l.iter().map(|&m| self.p(m).pos).sum::<Vec2>() / l.len().max(1) as f32;
+        let (us, them) = (mid(&h.members), mid(if e.members.is_empty() { std::slice::from_ref(&e.captain) } else { &e.members }));
+        let away = (us - them).normalize_or((self.p(cap).pos - them).normalize_or(Vec2::X));
+        // As far back as there is room for.
+        let post = [8.0, 6.0, 4.0, 2.0].into_iter().map(|k| us + away * k).find(|&p| self.world.walkable(p)).unwrap_or(us);
         let fierce = h.posture == Posture::Fierce || e.posture == Posture::Fierce;
-        let trained = if h.militia.is_some() { 0.8 } else { 1.1 };
+        let trained = (if h.militia.is_some() { 0.8 } else { 1.1 }) * (1.0 + 0.3 * self.knack(cap, Knack::Battle));
         let mut hits = vec![];
         for &m in &ours {
             let p = self.p(m);
-            let Some(&(t, tp)) = enemies.iter().min_by(|a, b| (a.1 - p.pos).length_squared().total_cmp(&(b.1 - p.pos).length_squared())) else { break };
+            let far = |a: &(Pid, Vec2)| (a.1 - p.pos).length() + if theirs == Some(a.0) { 7.0 } else { 0.0 };
+            let Some(&(t, tp)) = enemies.iter().min_by(|a, b| far(a).total_cmp(&far(b))) else { break };
             let d = tp - p.pos;
             let l = d.length();
             let brave = if p.is(Trait::Brave) { 1.25 } else { 1.0 };
@@ -867,17 +893,26 @@ impl Sim {
             let q = self.pm(m);
             q.task.kind = Kind::Fight;
             q.yaw = turn(q.yaw, d.x.atan2(d.y), DT * 9.0);
+            if m == cap && safe {
+                let d = post - q.pos;
+                if d.length() > 0.8 {
+                    q.pos += d.normalize() * 3.0 * DT;
+                }
+            } else if bow.is_none() && l > 1.25 {
+                q.pos += d / l * 2.6 * DT;
+            }
             if let Some(s) = bow {
                 if (self.ticks + m as u64 * 7) % 50 == 0 {
                     self.loose(m, 1.3, s, t, fierce);
                 }
-            } else if l > 1.25 {
-                q.pos += d / l * 2.6 * DT;
-            } else if swing {
+            } else if l <= 1.25 && swing {
                 hits.push((t, self.rng.range(4.0, 17.0) * trained * brave * harm));
             }
         }
         let at = self.host(id).unwrap().pos;
+        if self.ticks % 20 == 0 {
+            self.learn(cap, Knack::Battle, 0.002);
+        }
         for (t, dmg) in hits {
             if self.p(t).host == Some(foe) {
                 self.hurt(t, dmg, fierce);
@@ -907,6 +942,9 @@ impl Sim {
             let (lr, lid, ln) = (l.realm, l.id, self.p(l.captain).full());
             let to = if lr == PLAYER || realm == PLAYER { PLAYER } else { realm };
             self.tell(What::Clash, at, Some(cap), to, format!("{cn} drove off {ln}."));
+            let beaten = self.host(lid).unwrap().captain;
+            self.learn(cap, Knack::Battle, 0.09);
+            self.learn(beaten, Knack::Battle, 0.04);
             self.disband(lid);
         }
         if let Some(v) = lost_v {
