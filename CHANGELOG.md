@@ -5,6 +5,10 @@ What has changed in each release of Warlords, newest first. The downloads are on
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.3 (2026-12-26)
+
 ### New
 - When a renowned captain falls in battle, their home village raises a monument to them near the green. Click it to see whom it honours.
 - Village names on the map can be clicked, just like the fire on the green. A right-click on a name sends your captain there.
@@ -20,6 +24,7 @@ What has changed in each release of Warlords, newest first. The downloads are on
 - Winter is quiet: the other lords start no campaigns, and hosts walk slower and eat more.
 - The same rules hold for the other lords.
 - A land number gives another island than in earlier versions. Saved lands stay as they are.
+- Saves from earlier versions still open, but a save with a monument in it does not open in earlier ones.
 
 ## 0.1.2 (2026-12-26)
 

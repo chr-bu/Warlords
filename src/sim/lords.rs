@@ -204,7 +204,7 @@ impl Sim {
         self.villages[v].folk.iter().filter(|&&p| self.p(p).host.is_none() && (16.0..56.0).contains(&self.p(p).age(self.day))).count()
     }
 
-    pub(super) fn strength(&self, hosts: &[u32]) -> f32 {
+    pub fn strength(&self, hosts: &[u32]) -> f32 {
         hosts.iter().filter_map(|&h| self.host(h)).map(|h| self.might(h)).sum()
     }
 
