@@ -1,0 +1,45 @@
+# Changelog
+
+What has changed in each release of Warlords, newest first. The downloads are on the
+[releases page](https://github.com/chr-bu/Warlords/releases).
+
+## Unreleased
+
+Nothing yet.
+
+## 0.1.1 (2026-12-26)
+
+### New
+- The chosen captain has a soft golden halo on the minimap.
+- A small compass on the minimap shows which way the camera looks.
+- The Chronicle tells when your soldiers take weapons from a smithy, and how many of the host are armed.
+- A full weapon rack says so when some of your soldiers could still use what is on it.
+- Villagers who defend their home say which weapons they found at the smithy.
+
+## 0.1.0 (2026-12-26)
+
+The first release.
+
+### The land and its people
+- A generated island of 18 villages and about 1,400 people, each with a name, a family, a trade, friends and memories.
+- Seasons and weather, with leaves, meadows, grass, corn, smoke and flags that all move with the same wind.
+- Fourteen kinds of wild animal that graze, hunt, breed and die on their own, and that hunters, fishers and shepherds deal with.
+
+### Captains and villages
+- Captains win villages gently, firmly or fiercely. Rival hosts in one village face each other, and back down or fight.
+- Smithies make ploughs, bows and swords. Iron is mined near the mountains and carried by traders.
+- Villages on their guard build walls with gates, which fierce hosts can besiege.
+- Friendly hosts in the same village count together.
+
+### Rival lords
+- Play alone, with peaceful neighbours, or against three rivals.
+- Rivals plan campaigns, arm their hosts, march together, help their own villages and turn on whoever leads. They never take your last village.
+
+### Interface
+- Panels stay in the middle of very wide screens.
+- The Chronicle can be resized, and captains are chosen by clicking their boxes.
+- Sharpness of the scenery, lighter grass and shadows, and text size can be set in the menu.
+
+### Systems
+- Runs on Linux, Macs with Apple chips, and 64-bit Windows 10 and 11. Saves can be copied between them.
+- The Windows version has been tested under Wine, but not yet on a real PC.
